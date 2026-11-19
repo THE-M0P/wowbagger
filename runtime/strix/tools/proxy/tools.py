@@ -80,7 +80,7 @@ def _to_tool_json(value: Any) -> Any:
     if is_dataclass(value) and not isinstance(value, type):
         return {k: _to_tool_json(v) for k, v in dataclasses.asdict(value).items()}
     if hasattr(value, "model_dump"):
-        return _to_tool_json(value.model_dump())
+        return _to_tool_json(value.model_dump())  # pyright: ignore[reportAttributeAccessIssue]
     if isinstance(value, dict):
         return {str(k): _to_tool_json(v) for k, v in value.items()}
     if isinstance(value, list | tuple | set):

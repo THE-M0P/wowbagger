@@ -33,7 +33,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import types
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,7 +41,10 @@ from urllib.parse import urlparse
 
 from wowbagger_evals.watch import run_watch
 from wowbagger_evals.config import (
+    NUCLEI_TEMPLATES_DIR as _NUCLEI_TEMPLATES_DIR,
+    RUNS_DIR as _RUNS_DIR,
     STRIX_BIN as _STRIX_DEFAULT,
+    STRIX_HOME as _STRIX_HOME,
     SPECIALIST_PACK as _DEFAULT_SPECIALIST_PACK,
     TARGET_SPECIALIST_PACK as _TARGET_SPECIALIST_PACK,
     SMOKE_SPECIALIST_PACK as _SMOKE_SPECIALIST_PACK,
@@ -289,6 +291,7 @@ def _build_and_run_whitebox(
         "OPENAI_AGENTS_DISABLE_TRACING": "1",
         "OPENAI_AGENTS_TRACE_INCLUDE_SENSITIVE_DATA": "0",
         "STRIX_COMPACT_ROOT_PROMPT_FILE": str(profile_file),
+        "STRIX_HOME": str(_STRIX_HOME),
     }
     if v := common_kwargs.get("sandbox_network"):
         strix_env["STRIX_DOCKER_SANDBOX_NETWORK"] = v
@@ -312,9 +315,8 @@ def _build_and_run_whitebox(
         strix_env["STRIX_INJECT_HEADERS"] = ",".join(inject_headers)
     if block_hosts := common_kwargs.get("block_hosts"):
         strix_env["STRIX_BLOCK_HOSTS"] = ",".join(block_hosts)
-    nuclei = Path.home() / "nuclei-templates"
-    if nuclei.is_dir():
-        strix_env["STRIX_NUCLEI_TEMPLATES_HOST_PATH"] = str(nuclei)
+    if _NUCLEI_TEMPLATES_DIR.is_dir():
+        strix_env["STRIX_NUCLEI_TEMPLATES_HOST_PATH"] = str(_NUCLEI_TEMPLATES_DIR)
     if v := os.environ.get("TAVILY_API_KEY"):
         strix_env["TAVILY_API_KEY"] = v
     if v := os.environ.get("SEARXNG_URL"):
@@ -444,6 +446,7 @@ def _build_and_run_target(
         "OPENAI_AGENTS_DISABLE_TRACING": "1",
         "OPENAI_AGENTS_TRACE_INCLUDE_SENSITIVE_DATA": "0",
         "STRIX_COMPACT_ROOT_PROMPT_FILE": str(profile_file),
+        "STRIX_HOME": str(_STRIX_HOME),
     }
     if v := common_kwargs.get("sandbox_network"):
         strix_env["STRIX_DOCKER_SANDBOX_NETWORK"] = v
@@ -467,9 +470,8 @@ def _build_and_run_target(
         strix_env["STRIX_INJECT_HEADERS"] = ",".join(inject_headers)
     if block_hosts := common_kwargs.get("block_hosts"):
         strix_env["STRIX_BLOCK_HOSTS"] = ",".join(block_hosts)
-    nuclei = Path.home() / "nuclei-templates"
-    if nuclei.is_dir():
-        strix_env["STRIX_NUCLEI_TEMPLATES_HOST_PATH"] = str(nuclei)
+    if _NUCLEI_TEMPLATES_DIR.is_dir():
+        strix_env["STRIX_NUCLEI_TEMPLATES_HOST_PATH"] = str(_NUCLEI_TEMPLATES_DIR)
     if v := os.environ.get("TAVILY_API_KEY"):
         strix_env["TAVILY_API_KEY"] = v
     if v := os.environ.get("SEARXNG_URL"):
@@ -810,7 +812,7 @@ def run_smoke(args: argparse.Namespace) -> int:
     run_dir = (
         args.output.expanduser().resolve()
         if args.output
-        else Path.home() / "wowbagger-runs" / "smoke" / f"smoke-{ts}"
+        else _RUNS_DIR / "smoke" / f"smoke-{ts}"
     )
     run_dir.mkdir(parents=True, exist_ok=True)
 
@@ -829,6 +831,7 @@ def run_smoke(args: argparse.Namespace) -> int:
         "OPENAI_AGENTS_DISABLE_TRACING": "1",
         "OPENAI_AGENTS_TRACE_INCLUDE_SENSITIVE_DATA": "0",
         "STRIX_COMPACT_ROOT_PROMPT_FILE": str(profile_file),
+        "STRIX_HOME": str(_STRIX_HOME),
     }
     if sandbox_image:
         strix_env["STRIX_IMAGE"] = sandbox_image
@@ -1266,7 +1269,7 @@ def run_orchestrate(args: argparse.Namespace) -> int:
             temp_pack = _make_specialist_pack(specialist_pack, next_sp, manifest[next_sp], tmp)
 
             # Build args namespace for the inner run_chain call
-            chain_ns = types.SimpleNamespace(**vars(args))
+            chain_ns = argparse.Namespace(**vars(args))
             chain_ns.specialist_pack = temp_pack
             chain_ns.no_notify = True   # outer loop handles notifications
             chain_ns.rounds = args.rounds_per_specialist or 999
@@ -1450,7 +1453,7 @@ def _add_smoke_args(p: argparse.ArgumentParser) -> None:
         type=Path,
         default=None,
         metavar="DIR",
-        help="directory for this run (default: ~/wowbagger-runs/smoke/smoke-<timestamp>)",
+        help="directory for this run (default: <runs dir>/smoke/smoke-<timestamp>; ENGAGE_RUNS_DIR / config runs_dir)",
     )
     p.add_argument(
         "--max-turns",

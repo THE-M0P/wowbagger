@@ -55,9 +55,9 @@ def _sandbox_no_proxy() -> str:
     values = [*_DEFAULT_NO_PROXY]
     extra = os.environ.get("STRIX_SANDBOX_NO_PROXY_EXTRA", "")
     for item in extra.split(","):
-        item = item.strip()
-        if item and item not in values:
-            values.append(item)
+        stripped = item.strip()
+        if stripped and stripped not in values:
+            values.append(stripped)
     return ",".join(values)
 
 

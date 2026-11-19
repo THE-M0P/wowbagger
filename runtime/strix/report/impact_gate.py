@@ -175,9 +175,13 @@ def validate_vulnerability_impact_gate(
         )
 
     boundary = str(security_boundary or "")
-    if not re.search(r"\b(?:auth|authorization|authentication|tenant|user|role|privilege|"
-                     r"trust|server|filesystem|network|database|process|resource|"
-                     r"availability|boundary)\b", boundary, re.IGNORECASE):
+    if not re.search(
+        r"\b(?:auth|authorization|authentication|tenant|user|role|privilege|"
+        r"trust|server|filesystem|network|database|process|resource|"
+        r"availability|boundary)\b",
+        boundary,
+        re.IGNORECASE,
+    ):
         errors.append(
             "security_boundary must identify the boundary crossed or exhausted "
             "(auth, tenant/user/role, server-side resource, filesystem, network, "
@@ -185,11 +189,14 @@ def validate_vulnerability_impact_gate(
         )
 
     negative = str(negative_controls or "")
-    if not re.search(r"\b(?:baseline|control|benign|negative|compared|ruled out|checked|"
-                     r"normal|without|non[- ]?exploit|confirm(?:s|ed|ing)?|"
-                     r"isolat(?:es?|ed|ing)|demonstrat(?:es?|ed|ing)|"
-                     r"verif(?:ied|ies|y|ying)|rules?\s+out|differential|versus|absent)\b",
-                     negative, re.IGNORECASE):
+    if not re.search(
+        r"\b(?:baseline|control|benign|negative|compared|ruled out|checked|"
+        r"normal|without|non[- ]?exploit|confirm(?:s|ed|ing)?|"
+        r"isolat(?:es?|ed|ing)|demonstrat(?:es?|ed|ing)|"
+        r"verif(?:ied|ies|y|ying)|rules?\s+out|differential|versus|absent)\b",
+        negative,
+        re.IGNORECASE,
+    ):
         errors.append(
             "negative_controls must describe the baseline or counter-test that ruled "
             "out normal behavior."
@@ -210,8 +217,10 @@ def validate_vulnerability_impact_gate(
             "CPU, memory, health-check, status-code, timeout, or worker/process evidence."
         )
 
-    if cvss_breakdown.get("availability") in {"L", "H"} and poc_script_code.strip() and not _matches_any(
-        poc_script_code, _AVAILABILITY_SCRIPT_EXTERNAL
+    if (
+        cvss_breakdown.get("availability") in {"L", "H"}
+        and poc_script_code.strip()
+        and not _matches_any(poc_script_code, _AVAILABILITY_SCRIPT_EXTERNAL)
     ):
         errors.append(
             "Availability proof scripts must demonstrate external impact measurement "
@@ -222,11 +231,14 @@ def validate_vulnerability_impact_gate(
             "availability evidence."
         )
 
-    if not any(cvss_breakdown.get(metric) in {"L", "H"} for metric in (
-        "confidentiality",
-        "integrity",
-        "availability",
-    )):
+    if not any(
+        cvss_breakdown.get(metric) in {"L", "H"}
+        for metric in (
+            "confidentiality",
+            "integrity",
+            "availability",
+        )
+    ):
         errors.append(
             "CVSS has no confidentiality, integrity, or availability impact. Record "
             "coverage instead of a vulnerability report."
@@ -241,9 +253,7 @@ def validate_vulnerability_impact_gate(
         "strong_signal": strong_signal,
         "weak_signal": weak_signal,
         "availability_evidence_signal": _matches_any(joined, _AVAILABILITY_PROOF_PATTERNS),
-        "availability_measurement_signal": _matches_any(
-            joined, _MEASURED_AVAILABILITY_PATTERNS
-        ),
+        "availability_measurement_signal": _matches_any(joined, _MEASURED_AVAILABILITY_PATTERNS),
         "errors": errors,
     }
     return errors, decision

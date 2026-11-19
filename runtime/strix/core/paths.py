@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 
@@ -10,9 +11,31 @@ RUNTIME_STATE_DIR_NAME = ".state"
 RUN_RECORD_FILENAME = "run.json"
 
 
+def strix_home() -> Path:
+    """Base directory for Strix's per-user state.
+
+    ``~/.strix`` by default (cli-config.json, mcp-servers.json, viewer auth,
+    threat-model cache, telemetry marker). Override with ``STRIX_HOME`` to keep
+    that state somewhere else (e.g. under a project directory instead of $HOME).
+    """
+    override = os.environ.get("STRIX_HOME", "").strip()
+    return Path(override).expanduser() if override else Path.home() / ".strix"
+
+
+def _runs_base(cwd: Path | None) -> Path:
+    """Base directory for run dirs: ``STRIX_RUNS_DIR`` if set, else ``cwd``.
+
+    Runs are CWD-relative by default; the env override lets standalone
+    ``strix`` invocations keep their ``strix_runs/`` tree out of $HOME.
+    """
+    override = os.environ.get("STRIX_RUNS_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return cwd or Path.cwd()
+
+
 def run_dir_for(run_name: str, *, cwd: Path | None = None) -> Path:
-    base = cwd or Path.cwd()
-    return base / RUNS_DIR_NAME / run_name
+    return _runs_base(cwd) / RUNS_DIR_NAME / run_name
 
 
 def runtime_state_dir(run_dir: Path) -> Path:
@@ -24,8 +47,7 @@ def run_record_path(run_dir: Path) -> Path:
 
 
 def runs_base_dir(*, cwd: Path | None = None) -> Path:
-    base = cwd or Path.cwd()
-    return base / RUNS_DIR_NAME
+    return _runs_base(cwd) / RUNS_DIR_NAME
 
 
 def latest_run_dir(*, cwd: Path | None = None) -> Path | None:

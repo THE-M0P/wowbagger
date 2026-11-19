@@ -102,17 +102,16 @@ def _do_tavily_search(query: str, api_key: str, max_results: int = 5) -> dict[st
     with requests.post(url, headers=headers, json=payload, timeout=30) as response:
         response.raise_for_status()
         data = response.json()
-    results: list[dict[str, Any]] = []
+    results: list[dict[str, Any]] = [
+        {
+            "title": _trim(item.get("title"), 240),
+            "url": _trim(item.get("url"), 500),
+            "content": _trim(item.get("content")),
+            "score": item.get("score"),
+        }
+        for item in data.get("results", [])[:max_results]
+    ]
     answer = _trim(data.get("answer", ""), 800)
-    for item in data.get("results", [])[:max_results]:
-        results.append(
-            {
-                "title": _trim(item.get("title"), 240),
-                "url": _trim(item.get("url"), 500),
-                "content": _trim(item.get("content")),
-                "score": item.get("score"),
-            }
-        )
     return {
         "success": True,
         "provider": "tavily",

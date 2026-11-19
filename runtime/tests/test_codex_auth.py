@@ -1,6 +1,12 @@
+from typing import TYPE_CHECKING
+
 import pytest
 
 from strix.config import codex
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def test_subscription_auth_is_local_only() -> None:
@@ -13,16 +19,16 @@ def test_subscription_auth_is_local_only() -> None:
 @pytest.mark.parametrize(
     "call",
     [
-        lambda: codex.generate_pkce(),
-        lambda: codex.create_state(),
+        codex.generate_pkce,
+        codex.create_state,
         lambda: codex.build_authorize_url("challenge", "state"),
         lambda: codex.exchange_code("code", "verifier"),
         lambda: codex.refresh_access_token({}),
-        lambda: codex.get_subscription_client(),
+        codex.get_subscription_client,
         lambda: codex.save_record({}),
     ],
 )
-def test_remote_subscription_calls_are_disabled(call) -> None:
+def test_remote_subscription_calls_are_disabled(call: "Callable[..., object]") -> None:
     with pytest.raises(codex.CodexAuthError) as exc:
         call()
     assert exc.value.code == "local_only"

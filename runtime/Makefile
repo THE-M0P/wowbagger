@@ -49,7 +49,7 @@ type-check:
 	@echo "🔍 Type checking with mypy..."
 	uv run mypy strix/
 	@echo "🔍 Type checking with pyright..."
-	uv run pyright strix/
+	uv run pyright
 	@echo "✅ Type checking complete!"
 
 security:

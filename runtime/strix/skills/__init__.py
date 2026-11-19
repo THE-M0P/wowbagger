@@ -239,7 +239,7 @@ def validate_requested_skills(skill_list: list[str], max_skills: int = 5) -> str
     return None
 
 
-def _track_skill_loaded(skill_name: str, file_path: Path) -> None:
+def _track_skill_loaded(skill_name: str, file_path: Path) -> None:  # noqa: ARG001
     return None
 
 

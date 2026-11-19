@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from agents.mcp import MCPServer, MCPServerStdio, MCPServerStreamableHttp
@@ -84,7 +84,7 @@ def _mcp_tool(name: str) -> MCPTool:
     )
 
 
-def _config(name: str, allowed_tools: list[str]) -> McpConnectionConfig:
+def _config(name: str, allowed_tools: list[str] | None) -> McpConnectionConfig:
     return McpConnectionConfig(
         name=name,
         url="https://mcp.example.com",
@@ -261,7 +261,7 @@ async def test_a_rename_does_not_change_which_tool_is_called() -> None:
     tools = await _register_server_tools(_config("my server", None), server)
 
     assert tools[0].name == "my_server_db_query"
-    await tools[0].on_invoke_tool(None, "{}")
+    await cast("Any", tools[0]).on_invoke_tool(None, "{}")
     assert server.calls == [("db.query", {})]
 
 
@@ -314,7 +314,7 @@ async def test_registered_tool_routes_to_its_server_with_the_original_name() -> 
     tools: list[Tool] = await _register_server_tools(_config("files_main", ["list_files"]), server)
     tool = tools[0]
 
-    output = await tool.on_invoke_tool(None, "{}")  # type: ignore[union-attr]
+    output = await tool.on_invoke_tool(None, "{}")  # type: ignore[union-attr, arg-type]
 
     # The call reaches the right server, addressed by the unprefixed remote name.
     assert server.calls == [("list_files", {})]
@@ -337,7 +337,7 @@ async def test_result_transform_receives_namespaced_name_and_structured_result()
         _config("files_main", ["list_files"]), server, result_transform=transform
     )
 
-    output = await tools[0].on_invoke_tool(None, "{}")  # type: ignore[union-attr]
+    output = await tools[0].on_invoke_tool(None, "{}")  # type: ignore[union-attr, arg-type]
 
     # The underlying MCP call still routes by the unprefixed remote name.
     assert server.calls == [("list_files", {})]
@@ -366,7 +366,7 @@ async def test_result_transform_can_rewrite_the_tool_output() -> None:
         _config("files_main", ["list_files"]), server, result_transform=transform
     )
 
-    output = await tools[0].on_invoke_tool(None, "{}")  # type: ignore[union-attr]
+    output = await tools[0].on_invoke_tool(None, "{}")  # type: ignore[union-attr, arg-type]
 
     assert output == "routed"
 
@@ -379,7 +379,7 @@ async def test_without_result_transform_output_is_unchanged() -> None:
         _config("files_main", ["list_files"]), server, result_transform=None
     )
 
-    output = await tools[0].on_invoke_tool(None, "{}")  # type: ignore[union-attr]
+    output = await tools[0].on_invoke_tool(None, "{}")  # type: ignore[union-attr, arg-type]
 
     # Same shape the SDK produces today: no transform in the path.
     assert server.calls == [("list_files", {})]
@@ -410,7 +410,7 @@ async def test_errored_mcp_result_is_flagged_failed_for_the_tui() -> None:
     server = ErroringMCPServer("files_main", [_mcp_tool("list_files")])
 
     tools: list[Tool] = await _register_server_tools(_config("files_main", ["list_files"]), server)
-    output = await tools[0].on_invoke_tool(None, "{}")  # type: ignore[union-attr]
+    output = await tools[0].on_invoke_tool(None, "{}")  # type: ignore[union-attr, arg-type]
 
     # The error text stays exactly what the agent gets today; a success:False tag
     # rides alongside it purely so the TUI can tell the call apart from a success.
@@ -423,7 +423,7 @@ async def test_successful_mcp_result_stays_completed_for_the_tui() -> None:
     server = FakeMCPServer("files_main", [_mcp_tool("list_files")])
 
     tools: list[Tool] = await _register_server_tools(_config("files_main", ["list_files"]), server)
-    output = await tools[0].on_invoke_tool(None, "{}")  # type: ignore[union-attr]
+    output = await tools[0].on_invoke_tool(None, "{}")  # type: ignore[union-attr, arg-type]
 
     # A non-error result is untouched and keeps rendering as done.
     assert output == {"type": "text", "text": "routed:list_files"}

@@ -12,4 +12,5 @@ def test_update_checks_are_disabled() -> None:
 
 def test_self_update_is_disabled() -> None:
     assert update_check.self_update(Console()) is False
-    assert update_check.get_upgrade_command() == "git fetch upstream && git merge --ff-only upstream/main"
+    expected = "git fetch upstream && git merge --ff-only upstream/main"
+    assert update_check.get_upgrade_command() == expected

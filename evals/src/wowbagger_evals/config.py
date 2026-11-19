@@ -2,7 +2,8 @@
 
 Priority order for every path: CLI flag > env var > config file > auto-detect > last-resort default.
 
-Config file location: ~/.config/wowbagger-evals/config.toml
+Config file location: $XDG_CONFIG_HOME/wowbagger-evals/config.toml
+(defaults to ~/.config/wowbagger-evals/config.toml).
 Copy config.example.toml (repo root) there and fill in 4 lines to make this portable.
 """
 from __future__ import annotations
@@ -12,7 +13,14 @@ import shutil
 import tomllib
 from pathlib import Path
 
-_CONFIG_PATH = Path.home() / ".config" / "wowbagger-evals" / "config.toml"
+
+def _config_dir() -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
+    return base / "wowbagger-evals"
+
+
+_CONFIG_PATH = _config_dir() / "config.toml"
 
 
 def _load_config_file() -> dict:
@@ -87,6 +95,42 @@ EVALS_REPO_DIR: Path = (
 SANDBOX_IMAGE: str | None = (
     os.environ.get("ENGAGE_SANDBOX_IMAGE")
     or (str(_cfg["sandbox_image"]) if "sandbox_image" in _cfg else None)
+)
+
+# ---------------------------------------------------------------------------
+# Run output locations — keep these out of $HOME by default
+# ---------------------------------------------------------------------------
+
+# Repo root auto-detection: this file lives at <root>/evals/src/wowbagger_evals/config.py.
+_repo_root: Path | None = None
+_candidate_root = Path(__file__).resolve().parents[3]
+if (_candidate_root / "containers").is_dir() and (_candidate_root / "specialists").is_dir():
+    _repo_root = _candidate_root
+
+# Base directory for all run outputs: smoke runs (<runs_dir>/smoke/) and the
+# default engagement chain dirs (<runs_dir>/engagements/<target-host>/chain-NNN)
+# created when --engagement is omitted. Defaults to <repo>/wowbagger-runs when
+# installed from a repo checkout, otherwise ~/wowbagger-runs.
+# Env var: ENGAGE_RUNS_DIR
+RUNS_DIR: Path = (
+    _resolve("ENGAGE_RUNS_DIR", "runs_dir")
+    or (_repo_root / "wowbagger-runs" if _repo_root else None)
+    or (Path.home() / "wowbagger-runs")
+)
+
+# Host directory holding a nuclei-templates clone, mounted read-only into the
+# sandbox when present. Env var: ENGAGE_NUCLEI_TEMPLATES
+NUCLEI_TEMPLATES_DIR: Path = (
+    _resolve("ENGAGE_NUCLEI_TEMPLATES", "nuclei_templates_dir")
+    or (Path.home() / "nuclei-templates")
+)
+
+# Strix runtime per-user state dir (cli-config.json, mcp-servers.json,
+# viewer-auth.json, threat-model cache, telemetry marker). Forwarded to the
+# strix subprocess as STRIX_HOME. Env var: STRIX_HOME
+STRIX_HOME: Path = (
+    _resolve("STRIX_HOME", "strix_home")
+    or (Path.home() / ".strix")
 )
 
 # LLM settings — set in config.toml or env vars to avoid repeating on every invocation.

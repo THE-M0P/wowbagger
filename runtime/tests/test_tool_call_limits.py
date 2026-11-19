@@ -84,7 +84,7 @@ _TURNS: list[int] = []
 class _RunawayHandler(BaseHTTPRequestHandler):
     """First turn queues a huge poll loop; the next turn ends the run."""
 
-    def log_message(self, *args: Any) -> None:
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
     def do_POST(self) -> None:

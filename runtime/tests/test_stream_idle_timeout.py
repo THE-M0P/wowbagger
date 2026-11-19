@@ -49,7 +49,7 @@ class _StallingHandler(BaseHTTPRequestHandler):
 
     stop = threading.Event()
 
-    def log_message(self, *args: Any) -> None:
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
     def do_POST(self) -> None:

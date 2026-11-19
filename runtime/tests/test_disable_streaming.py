@@ -94,7 +94,7 @@ _PAYLOAD: dict[str, dict[str, Any]] = {"value": _tool_call_completion()}
 class _Handler(BaseHTTPRequestHandler):
     """A gateway that only speaks non-streaming Chat Completions."""
 
-    def log_message(self, *args: Any) -> None:
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
     def do_POST(self) -> None:
@@ -218,7 +218,7 @@ _TURN_STREAM_FLAGS: list[bool] = []
 class _MultiTurnHandler(BaseHTTPRequestHandler):
     """Non-streaming gateway: a tool call on turn 1, a final answer on turn 2."""
 
-    def log_message(self, *args: Any) -> None:
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
     def do_POST(self) -> None:
@@ -239,7 +239,7 @@ class _MultiTurnHandler(BaseHTTPRequestHandler):
 class _OllamaLikeMultiTurnHandler(BaseHTTPRequestHandler):
     """Reject continuation turns that do not include a user message."""
 
-    def log_message(self, *args: Any) -> None:
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
     def do_POST(self) -> None:
@@ -248,9 +248,7 @@ class _OllamaLikeMultiTurnHandler(BaseHTTPRequestHandler):
         _TURN_STREAM_FLAGS.append(bool(body.get("stream")))
         has_user = any(message.get("role") == "user" for message in body.get("messages", []))
         if not has_user:
-            payload = json.dumps(
-                {"error": {"message": "no user query found in messages"}}
-            ).encode()
+            payload = json.dumps({"error": {"message": "no user query found in messages"}}).encode()
             self.send_response(500)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))

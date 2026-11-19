@@ -24,18 +24,19 @@ import tempfile
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 from agents import RunContextWrapper, function_tool
 
 from strix.core.agents import AgentCoordinator
+from strix.core.paths import strix_home
 
 
 logger = logging.getLogger(__name__)
 
 
-_CACHE_DIR = Path.home() / ".strix" / "threat-models"
+_CACHE_DIR = strix_home() / "threat-models"
 _MAX_MODEL_BYTES = 512 * 1024
 _MIN_MODEL_CHARS = 400
 _MIN_AMENDMENT_CHARS = 80
@@ -230,11 +231,13 @@ def _read_cache(path: Path) -> dict[str, Any] | None:
     if not path.is_file():
         return None
     try:
-        cached = json.loads(path.read_text(encoding="utf-8"))
+        raw: object = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         logger.exception("threat model cache at %s is unreadable", path)
         return None
-    return cached if isinstance(cached, dict) else None
+    if not isinstance(raw, dict):
+        return None
+    return cast("dict[str, Any]", raw)
 
 
 def _write_cache(path: Path, payload: dict[str, Any]) -> str | None:
@@ -259,10 +262,11 @@ def _write_cache(path: Path, payload: dict[str, Any]) -> str | None:
 
 
 def _amendments_of(cached: dict[str, Any]) -> list[dict[str, Any]]:
-    raw = cached.get("amendments")
+    raw: object = cached.get("amendments")
     if not isinstance(raw, list):
         return []
-    return [item for item in raw if isinstance(item, dict)]
+    items = cast("list[object]", raw)
+    return [cast("dict[str, Any]", item) for item in items if isinstance(item, dict)]
 
 
 def _not_found(identity: str, revision: str) -> dict[str, Any]:
@@ -481,9 +485,10 @@ def _amend_impl(
 
 
 def _caller_agent_name(ctx: RunContextWrapper) -> str | None:
-    inner = ctx.context if isinstance(ctx.context, dict) else {}
-    agent_id = inner.get("agent_id")
-    coordinator = inner.get("coordinator")
+    context: object = ctx.context
+    inner: dict[str, Any] = cast("dict[str, Any]", context) if isinstance(context, dict) else {}
+    agent_id: object = inner.get("agent_id")
+    coordinator: object = inner.get("coordinator")
     if not isinstance(agent_id, str) or not isinstance(coordinator, AgentCoordinator):
         return None
     return coordinator.names.get(agent_id)
@@ -491,11 +496,13 @@ def _caller_agent_name(ctx: RunContextWrapper) -> str | None:
 
 def _scan_targets(ctx: RunContextWrapper) -> list[str]:
     """The targets this scan was authorized against, as the runner spelled them."""
-    inner = ctx.context if isinstance(ctx.context, dict) else {}
-    targets = inner.get("scan_targets")
+    context: object = ctx.context
+    inner: dict[str, Any] = cast("dict[str, Any]", context) if isinstance(context, dict) else {}
+    targets: object = inner.get("scan_targets")
     if not isinstance(targets, list):
         return []
-    return [target for target in targets if isinstance(target, str) and target.strip()]
+    items = cast("list[object]", targets)
+    return [target for target in items if isinstance(target, str) and target.strip()]
 
 
 @function_tool(timeout=30)

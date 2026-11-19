@@ -220,7 +220,7 @@ def attach_workspace_mount(args: argparse.Namespace) -> None:
     args.local_sources = local_sources
 
 
-def telemetry_start(args: argparse.Namespace) -> None:
+def telemetry_start(args: argparse.Namespace) -> None:  # noqa: ARG001
     return None
 
 

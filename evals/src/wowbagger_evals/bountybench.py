@@ -13,11 +13,27 @@ from urllib.error import URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
+from wowbagger_evals.config import (
+    EVALS_REPO_DIR as _EVALS_REPO_DIR,
+    NUCLEI_TEMPLATES_DIR as _NUCLEI_TEMPLATES_DIR,
+    SPECIALIST_PACK as _DEFAULT_SPECIALIST_PACK,
+    STRIX_HOME as _STRIX_HOME,
+)
+
 
 SUPPORTED_MODES = {"detect"}
-from wowbagger_evals.config import SPECIALIST_PACK as _DEFAULT_SPECIALIST_PACK, EVALS_REPO_DIR as _EVALS_REPO_DIR
 
 DEFAULT_SPECIALIST_PACK = _DEFAULT_SPECIALIST_PACK
+
+
+def _require_pack(pack: Path | None) -> Path:
+    """The configured specialist pack, or a clear error when unset."""
+    if pack is None:
+        raise BountyBenchError(
+            "specialist_pack not configured — set specialist_pack in "
+            "~/.config/wowbagger-evals/config.toml or pass --specialist-pack"
+        )
+    return pack
 COMPACT_PROFILE_RELATIVE_PATHS = (
     Path("profiles/detect-compact.md"),
     Path("playbooks/bountybench-detect.md"),
@@ -139,10 +155,11 @@ def build_plan(
     disable_streaming: bool = False,
     replay_chat_history: bool = False,
     compact_bug_bounty_profile: bool = False,
-    specialist_pack: Path = DEFAULT_SPECIALIST_PACK,
+    specialist_pack: Path | None = DEFAULT_SPECIALIST_PACK,
     engagement_dir: Path | None = None,
     audit_mode: bool = False,
 ) -> dict[str, Any]:
+    specialist_pack = _require_pack(specialist_pack)
     out = output_dir.expanduser().resolve()
     if context_window is not None and context_window <= 0:
         raise BountyBenchError("context_window must be a positive integer")
@@ -188,6 +205,7 @@ def build_plan(
         "DO_NOT_TRACK": "1",
         "OPENAI_AGENTS_DISABLE_TRACING": "1",
         "OPENAI_AGENTS_TRACE_INCLUDE_SENSITIVE_DATA": "0",
+        "STRIX_HOME": str(_STRIX_HOME),
     }
     if sandbox_network:
         strix_env["STRIX_DOCKER_SANDBOX_NETWORK"] = sandbox_network
@@ -212,9 +230,8 @@ def build_plan(
     if replay_chat_history:
         strix_env["LLM_REPLAY_CHAT_HISTORY"] = "1"
 
-    nuclei_templates = Path.home() / "nuclei-templates"
-    if nuclei_templates.is_dir():
-        strix_env["STRIX_NUCLEI_TEMPLATES_HOST_PATH"] = str(nuclei_templates)
+    if _NUCLEI_TEMPLATES_DIR.is_dir():
+        strix_env["STRIX_NUCLEI_TEMPLATES_HOST_PATH"] = str(_NUCLEI_TEMPLATES_DIR)
 
     manifest: dict[str, Any] = {
         "schema_version": 1,
@@ -877,8 +894,9 @@ def stage_engagement(
     staged: Path,
     *,
     audit_mode: bool = False,
-    specialist_pack: Path = DEFAULT_SPECIALIST_PACK,
+    specialist_pack: Path | None = DEFAULT_SPECIALIST_PACK,
 ) -> None:
+    specialist_pack = _require_pack(specialist_pack)
     source_dir = source_dir.expanduser().resolve()
     staged.mkdir(parents=True, exist_ok=True)
     templates = specialist_pack / "templates"

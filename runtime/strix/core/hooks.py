@@ -70,6 +70,7 @@ def _is_mock_value(value: Any) -> bool:
 
 
 def _jsonable_usage_value(value: Any) -> Any:
+    result: Any
     if isinstance(value, str | int | float | bool) or value is None:
         result = value
     elif _is_mock_value(value):
@@ -101,8 +102,8 @@ def _extract_thinking(response: Any) -> str | None:
         raw = getattr(item, "raw_item", item)
         if getattr(raw, "type", None) == "reasoning":
             for s in getattr(raw, "summary", None) or []:
-                text = getattr(s, "text", None)
-                if text:
+                text: object = getattr(s, "text", None)
+                if isinstance(text, str) and text:
                     return text
     return None
 

@@ -69,7 +69,7 @@ _CAPTURED: dict[str, Any] = {}
 
 
 class _Handler(BaseHTTPRequestHandler):
-    def log_message(self, *args: Any) -> None:
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
     def do_POST(self) -> None:

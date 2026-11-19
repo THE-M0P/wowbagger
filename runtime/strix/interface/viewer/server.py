@@ -23,7 +23,7 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 from strix.core.paths import run_record_path
@@ -196,10 +196,12 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             length = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(length) if length else b""
             try:
-                body = json.loads(raw or b"{}")
+                body: object = json.loads(raw or b"{}")
             except json.JSONDecodeError:
                 return {}
-            return body if isinstance(body, dict) else {}
+            if not isinstance(body, dict):
+                return {}
+            return cast("dict[str, Any]", body)
 
         # Viewer analytics are disabled in the DeepThought fork.
         _EMAIL_EVENTS = frozenset(

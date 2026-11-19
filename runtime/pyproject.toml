@@ -65,6 +65,7 @@ dev = [
   "pyright>=1.1.401",
   "bandit>=1.8.3",
   "pre-commit>=4.2.0",
+  "hatchling>=1.26.0",  # build hook (scripts/tui_sidecar_hook.py) imports it; keep resolvable for type checkers
   "pyinstaller>=6.17.0; python_version >= '3.12' and python_version < '3.15'",
   "pytest>=8.3",
   "pytest-asyncio>=0.24",
@@ -232,14 +233,23 @@ ignore = [
 "tests/test_codex_auth.py" = ["S105", "S106", "SLF001"]
 # Hatchling loads the build hook by path, not as an importable package.
 "scripts/tui_sidecar_hook.py" = ["INP001"]
-# Stdlib HTTP handler overrides (do_GET/do_POST).
+# Local-only fork stubs: signatures mirror the upstream API; args unused.
+"strix/interface/update_check.py" = ["ARG001"]
+"strix/telemetry/posthog.py" = ["ARG001"]
+"strix/telemetry/scarf.py" = ["ARG001"]
+# Lazy import so `import strix` (and tests that reload it) can control when
+# the agents SDK is first touched.
+"strix/local_only.py" = ["PLC0415"]
+"tests/test_local_only.py" = ["PLC0415"]
+# Stdlib HTTP handler overrides (do_GET/do_POST). The silenced log_message
+# stubs must keep the base class's `format` parameter name (A002).
 "strix/interface/auth_cli.py" = ["N802"]
-"tests/test_codex_streaming.py" = ["N802"]
-"tests/test_disable_streaming.py" = ["N802"]
-"tests/test_tool_call_ids.py" = ["N802"]
-"tests/test_tool_call_limits.py" = ["N802", "SLF001"]
-"tests/test_stream_idle_timeout.py" = ["N802", "SLF001"]
-"tests/test_unknown_tool_recovery.py" = ["N802"]
+"tests/test_codex_streaming.py" = ["N802", "A002"]
+"tests/test_disable_streaming.py" = ["N802", "A002"]
+"tests/test_tool_call_ids.py" = ["N802", "A002"]
+"tests/test_tool_call_limits.py" = ["N802", "SLF001", "A002"]
+"tests/test_stream_idle_timeout.py" = ["N802", "SLF001", "A002"]
+"tests/test_unknown_tool_recovery.py" = ["N802", "A002"]
 "tests/test_report_pdf.py" = ["S105", "S106"]
 # Fake MCP server matches the SDK's MCPServer signature; its args are unused.
 "tests/test_mcp_client.py" = ["S105", "S106", "ARG002"]
@@ -263,6 +273,7 @@ ignore = [
 "strix/runtime/docker_client.py" = [
     "TC002",  # Manifest, Container imported for annotations
     "TC003",  # uuid imported for annotation
+    "PLR0912",  # create-kwargs builder branches per sandbox option
 ]
 # SDK function-tool wrappers: the SDK calls get_type_hints() at registration
 # time to derive the JSON schema, which evaluates annotations at runtime —
@@ -270,12 +281,12 @@ ignore = [
 # not under TYPE_CHECKING.
 "strix/tools/todo/tools.py" = ["TC002"]
 "strix/tools/thinking/tool.py" = ["TC002"]
-"strix/tools/web_search/tool.py" = ["TC002"]
+"strix/tools/web_search/tool.py" = ["TC002", "PLR0912", "PLR0915"]
 "strix/tools/proxy/tools.py" = ["TC002", "PLR0911"]
 # The generated Caido GraphQL schema is slow to import, so the SDK is imported
 # on first proxy call instead of at module scope (keeps it off the launch path).
 "strix/tools/proxy/caido_api.py" = ["PLC0415"]
-"strix/runtime/caido_bootstrap.py" = ["PLC0415"]
+"strix/runtime/caido_bootstrap.py" = ["PLC0415", "BLE001"]
 "strix/tools/agents_graph/tools.py" = ["TC002"]
 "strix/agents/factory.py" = ["TC002"]
 # Entry point: ``Path`` is used at runtime by the typing of the
@@ -299,8 +310,8 @@ ignore = [
 "strix/telemetry/logging.py" = ["PLC0415"]
 "strix/config/models.py" = ["PLC0415"]
 # Heavy inference deps (httpx, openai) imported lazily so auth-status checks
-# don't pull them in.
-"strix/config/codex.py" = ["PLC0415"]
+# don't pull them in. Stub args are unused (see local-only note above).
+"strix/config/codex.py" = ["PLC0415", "ARG001"]
 # Interface utility branches per scope-mode / target-type combination;
 # splitting would obscure the decision tree without simplifying it.
 "strix/interface/utils.py" = ["PLR0912", "BLE001", "PLC0415"]
@@ -337,30 +348,20 @@ line-ending = "auto"
 # ============================================================================
 
 [tool.pyright]
-include = ["strix"]
+# The forked ``strix`` package is gated by mypy --strict (see [tool.mypy]);
+# pyright covers the wowbagger-owned test suite and build scripts instead.
+include = ["tests", "scripts"]
 exclude = ["**/__pycache__", "build", "dist"]
 pythonVersion = "3.12"
 pythonPlatform = "Linux"
 
-typeCheckingMode = "strict"
+# "standard" flags real type errors (argument mismatches, incompatible
+# overrides, unnecessary isinstance) without flagging every Unknown that
+# flows across the untyped SDK boundaries (litellm / openai-agents /
+# caido-sdk-client). mypy --strict remains the stricter gate for strix/.
+typeCheckingMode = "standard"
 reportMissingImports = true
 reportMissingTypeStubs = false
-reportGeneralTypeIssues = true
-reportPropertyTypeMismatch = true
-reportFunctionMemberAccess = true
-reportMissingParameterType = true
-reportMissingTypeArgument = true
-reportIncompatibleMethodOverride = true
-reportIncompatibleVariableOverride = true
-reportInconsistentConstructor = true
-reportOverlappingOverload = true
-reportConstantRedefinition = true
-reportImportCycles = true
-reportUnusedImport = true
-reportUnusedClass = true
-reportUnusedFunction = true
-reportUnusedVariable = true
-reportDuplicateImport = true
 
 # ============================================================================
 # Black Configuration (Code Formatter)

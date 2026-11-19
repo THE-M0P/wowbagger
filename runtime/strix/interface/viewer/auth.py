@@ -10,15 +10,15 @@ import contextlib
 import json
 import logging
 from datetime import UTC, datetime
-from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+from strix.core.paths import strix_home
 from strix.utils.secret_files import write_secret_text
 
 
 logger = logging.getLogger(__name__)
 
-AUTH_PATH = Path.home() / ".strix" / "viewer-auth.json"
+AUTH_PATH = strix_home() / "viewer-auth.json"
 
 _OTP_TIMEOUT = 15
 _SEND_TIMEOUT = 30
@@ -38,11 +38,12 @@ class RelayError(Exception):
 def read_auth() -> dict[str, Any] | None:
     """Return the stored ``{email, token, verified_at}`` record, or None."""
     try:
-        data = json.loads(AUTH_PATH.read_text(encoding="utf-8"))
+        raw: object = json.loads(AUTH_PATH.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    if not isinstance(data, dict):
+    if not isinstance(raw, dict):
         return None
+    data = cast("dict[str, Any]", raw)
     email = data.get("email")
     token = data.get("token")
     if not isinstance(email, str) or not email or not isinstance(token, str) or not token:
@@ -120,27 +121,27 @@ def forget() -> None:
 # --- disabled relay client --------------------------------------------------
 
 
-def otp_start(email: str) -> None:
+def otp_start(email: str) -> None:  # noqa: ARG001
     """Remote OTP is disabled in this fork."""
     raise RelayError("local_only")
 
 
-def otp_verify(email: str, code: str) -> dict[str, Any]:
+def otp_verify(email: str, code: str) -> dict[str, Any]:  # noqa: ARG001
     """Remote OTP is disabled in this fork."""
     raise RelayError("local_only")
 
 
-def feedback_submit(email: str, message: str) -> None:
+def feedback_submit(email: str, message: str) -> None:  # noqa: ARG001
     """Remote feedback is disabled in this fork."""
     raise RelayError("local_only")
 
 
 def report_send(
-    token: str,
-    pdf_bytes: bytes,
-    filename: str,
-    run_name: str,
-    target: str,
+    token: str,  # noqa: ARG001
+    pdf_bytes: bytes,  # noqa: ARG001
+    filename: str,  # noqa: ARG001
+    run_name: str,  # noqa: ARG001
+    target: str,  # noqa: ARG001
 ) -> None:
     """Remote report delivery is disabled in this fork."""
     raise RelayError("local_only")

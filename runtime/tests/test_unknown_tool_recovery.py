@@ -79,7 +79,7 @@ def _text_completion(text: str) -> dict[str, Any]:
 class _Handler(BaseHTTPRequestHandler):
     """Calls an unregistered tool on turn 1, then answers on turn 2."""
 
-    def log_message(self, *args: Any) -> None:
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
     def do_POST(self) -> None:

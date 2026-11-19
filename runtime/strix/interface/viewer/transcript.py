@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 _TERMINAL_STATUSES = {"completed", "stopped", "failed", "interrupted"}
 
-_KNOWN_SEVERITIES = ("critical", "high", "medium", "low")
+_KNOWN_SEVERITIES: tuple[str, ...] = ("critical", "high", "medium", "low")
 
 
 def severity_counts(vulns: list[Any]) -> dict[str, int]:

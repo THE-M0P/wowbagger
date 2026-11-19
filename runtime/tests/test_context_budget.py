@@ -4,12 +4,28 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from strix.config import load_settings
+import pytest
+
+from strix.config import load_settings, loader
 from strix.llm import context_budget
 
 
 if TYPE_CHECKING:
-    import pytest
+    from collections.abc import Iterator
+    from pathlib import Path
+
+
+@pytest.fixture(autouse=True)
+def _isolate_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    """Keep the developer's ``~/.strix/cli-config.json`` (e.g. a personal
+    STRIX_CONTEXT_WINDOW_TOKENS persisted by ``persist_current()``) and
+    exported STRIX_* vars out of these tests: they would short-circuit
+    the very resolution paths under test.
+    """
+    monkeypatch.delenv("STRIX_CONTEXT_WINDOW_TOKENS", raising=False)
+    monkeypatch.setattr(loader, "_cached", None)
+    monkeypatch.setattr(loader, "_override", tmp_path / "no-such-config.json")
+    yield
 
 
 def test_context_window_known_model() -> None:
@@ -61,7 +77,7 @@ def test_context_window_explicit_override_wins(monkeypatch: pytest.MonkeyPatch) 
     class Settings:
         context = Context()
 
-    monkeypatch.setattr(context_budget, "load_settings", lambda: Settings())
+    monkeypatch.setattr(context_budget, "load_settings", Settings)
 
     assert context_budget.context_window("openai/gpt-4o") == 65_536
     context_budget._model_info.cache_clear()

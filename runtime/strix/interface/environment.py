@@ -190,4 +190,3 @@ def pull_docker_image() -> None:
     )
     console.print(panel, "\n")
     sys.exit(1)
-    console.print()

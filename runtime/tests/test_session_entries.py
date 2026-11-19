@@ -14,11 +14,11 @@ from strix.runtime.backends import (
     register_backend,
 )
 from strix.runtime.session_manager import (
+    _sandbox_no_proxy,
     build_bind_mounts,
     build_extra_file_bind_mounts,
     build_extra_file_entries,
     build_manifest_entries,
-    _sandbox_no_proxy,
 )
 
 

@@ -26,6 +26,7 @@ import contextlib
 import logging
 import os
 import uuid
+from pathlib import Path
 from typing import Any, cast
 
 from agents.sandbox.errors import ExposedPortUnavailableError
@@ -70,9 +71,9 @@ def _apply_block_hosts(create_kwargs: dict[str, Any]) -> None:
         return
     extra_hosts = create_kwargs.setdefault("extra_hosts", {})
     for host in raw.split(","):
-        host = host.strip()
-        if host:
-            extra_hosts[host] = "0.0.0.0"
+        stripped = host.strip()
+        if stripped:
+            extra_hosts[stripped] = "0.0.0.0"
 
 
 def _apply_sandbox_network(create_kwargs: dict[str, Any]) -> None:
@@ -135,7 +136,7 @@ def _apply_nuclei_templates_mount(create_kwargs: dict[str, Any]) -> None:
     the cloned projectdiscovery/nuclei-templates repo. If the path does not
     exist the mount is silently skipped so runs still work without it."""
     host_path = os.environ.get("STRIX_NUCLEI_TEMPLATES_HOST_PATH", "").strip()
-    if not host_path or not os.path.isdir(host_path):
+    if not host_path or not Path(host_path).is_dir():
         return
     mounts = create_kwargs.setdefault("mounts", [])
     mounts.append(

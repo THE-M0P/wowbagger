@@ -20,13 +20,14 @@ from typing import cast
 
 from pydantic import ValidationError
 
+from strix.core.paths import strix_home
 from strix.tools.mcp.config import McpConnectionConfig
 
 
 logger = logging.getLogger(__name__)
 
 
-_DEFAULT_PATH: Path = Path.home() / ".strix" / "mcp-servers.json"
+_DEFAULT_PATH: Path = strix_home() / "mcp-servers.json"
 _PATH_ENV_VAR = "STRIX_MCP_CONFIG"
 # Per-run selection, set by the --mcp-server / --mcp-exclude CLI flags. Each is a
 # comma-separated list of connection names.

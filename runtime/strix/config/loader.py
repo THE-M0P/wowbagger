@@ -5,23 +5,25 @@ from __future__ import annotations
 import json
 import logging
 import os
-from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import AliasChoices, BaseModel
 
 from strix.config.settings import Settings
+from strix.core.paths import strix_home
 from strix.utils.secret_files import write_secret_text
 
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from pydantic.fields import FieldInfo
 
 
 logger = logging.getLogger(__name__)
 
 
-_DEFAULT_PATH: Path = Path.home() / ".strix" / "cli-config.json"
+_DEFAULT_PATH: Path = strix_home() / "cli-config.json"
 _override: Path | None = None
 _cached: Settings | None = None
 
@@ -60,7 +62,7 @@ def persist_current() -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
 
     env_block: dict[str, str] = {}
-    for sub_name in s.model_fields:
+    for sub_name in type(s).model_fields:
         sub_model = getattr(s, sub_name)
         if not isinstance(sub_model, BaseModel):
             continue
@@ -96,14 +98,16 @@ def _read_json_overrides(path: Path) -> dict[str, dict[str, Any]]:
     if not path.exists():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data: object = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return {}
-    env_block = data.get("env", {}) if isinstance(data, dict) else {}
-    if not isinstance(env_block, dict):
+    if not isinstance(data, dict):
         return {}
-
-    env_block_upper = {str(k).upper(): v for k, v in env_block.items()}
+    env_raw: object = cast("dict[str, Any]", data).get("env", {})
+    if not isinstance(env_raw, dict):
+        return {}
+    env_items = cast("dict[str, Any]", env_raw)
+    env_block_upper: dict[str, Any] = {str(key).upper(): value for key, value in env_items.items()}
     env_present = {k.upper() for k in os.environ}
 
     nested: dict[str, dict[str, Any]] = {}

@@ -35,15 +35,15 @@ def _parse_inject_headers() -> list[tuple[str, str]]:
         return []
     results = []
     for entry in raw.split(","):
-        entry = entry.strip()
-        if ":" not in entry:
+        stripped = entry.strip()
+        if ":" not in stripped:
             continue
-        name, _, value = entry.partition(":")
+        name, _, value = stripped.partition(":")
         results.append((name.strip(), value.strip()))
     return results
 
 
-async def _setup_inject_headers(client: "Client", headers: list[tuple[str, str]]) -> None:
+async def _setup_inject_headers(client: Client, headers: list[tuple[str, str]]) -> None:
     """Create a Caido tamper rule collection that injects the given headers into every request."""
     if not headers:
         return
@@ -54,11 +54,7 @@ async def _setup_inject_headers(client: "Client", headers: list[tuple[str, str]]
         "createTamperRuleCollection(input: $input) { collection { id } } }",
         variables={"input": {"name": "Injected Headers"}},
     )
-    coll_id = (
-        coll_result.get("createTamperRuleCollection", {})
-        .get("collection", {})
-        .get("id")
-    )
+    coll_id = coll_result.get("createTamperRuleCollection", {}).get("collection", {}).get("id")
     if not coll_id:
         logger.warning("Failed to create tamper rule collection; skipping header injection")
         return
@@ -86,15 +82,12 @@ async def _setup_inject_headers(client: "Client", headers: list[tuple[str, str]]
                 }
             },
         )
-        rule_id = (
-            rule_result.get("createTamperRule", {})
-            .get("rule", {})
-            .get("id")
-        )
+        rule_id = rule_result.get("createTamperRule", {}).get("rule", {}).get("id")
         if rule_id:
             # Rules are disabled by default; must be explicitly toggled on
             await client.graphql.mutation(
-                "mutation ToggleRule($id: ID!) { toggleTamperRule(id: $id, enabled: true) { rule { id } } }",
+                "mutation ToggleRule($id: ID!) { toggleTamperRule(id: $id, enabled: true) "
+                "{ rule { id } } }",
                 variables={"id": rule_id},
             )
         logger.info("Tamper rule created and enabled: always add request header %s", name)
@@ -186,7 +179,9 @@ async def bootstrap_caido(
             try:
                 await _setup_inject_headers(client, inject_headers)
             except Exception:
-                logger.warning("Header injection setup failed; continuing without it", exc_info=True)
+                logger.warning(
+                    "Header injection setup failed; continuing without it", exc_info=True
+                )
         # Caido starts with intercept mode ON by default — requests are held for
         # manual review and CONNECT tunnels never complete. Disable request,
         # response, and WebSocket interception so traffic flows through automatically.
@@ -209,7 +204,9 @@ async def bootstrap_caido(
             )
             logger.info("Caido intercept disabled (request/response/ws enabled=false)")
         except Exception:
-            logger.warning("Failed to disable Caido intercept mode; tunnels may hang", exc_info=True)
+            logger.warning(
+                "Failed to disable Caido intercept mode; tunnels may hang", exc_info=True
+            )
     except BaseException:
         # The client never reaches the session bundle if connect or project
         # setup fails, so close it here to avoid leaking the transport.

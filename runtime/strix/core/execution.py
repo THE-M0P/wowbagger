@@ -828,7 +828,10 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     input_data = []
                     continue
             if _is_tool_argument_json_error(exc):
-                if tool_json_recoveries < _MAX_TOOL_JSON_RECOVERIES_PER_CYCLE and session is not None:
+                if (
+                    tool_json_recoveries < _MAX_TOOL_JSON_RECOVERIES_PER_CYCLE
+                    and session is not None
+                ):
                     tool_json_recoveries += 1
                     record_audit_event(
                         "tool_call_json_parse_error",

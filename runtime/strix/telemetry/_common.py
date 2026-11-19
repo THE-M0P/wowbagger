@@ -4,9 +4,10 @@ import logging
 import platform
 import sys
 from importlib.metadata import PackageNotFoundError, version
-from pathlib import Path
 from typing import Any
 from uuid import uuid4
+
+from strix.core.paths import strix_home
 
 
 logger = logging.getLogger(__name__)
@@ -19,7 +20,7 @@ SESSION_ID: str = uuid4().hex[:16]
 # still feels immediate.
 SEND_TIMEOUT: tuple[float, float] = (2.0, 3.0)
 
-_FIRST_RUN_CACHED: bool | None = None
+_first_run_cached: bool | None = None
 
 
 def get_version() -> str:
@@ -31,19 +32,19 @@ def get_version() -> str:
 
 
 def is_first_run() -> bool:
-    global _FIRST_RUN_CACHED  # noqa: PLW0603
-    if _FIRST_RUN_CACHED is not None:
-        return _FIRST_RUN_CACHED
-    marker = Path.home() / ".strix" / ".seen"
+    global _first_run_cached  # noqa: PLW0603
+    if _first_run_cached is not None:
+        return _first_run_cached
+    marker = strix_home() / ".seen"
     if marker.exists():
-        _FIRST_RUN_CACHED = False
+        _first_run_cached = False
         return False
     try:
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.touch()
     except Exception:  # noqa: BLE001, S110
         pass  # nosec B110
-    _FIRST_RUN_CACHED = True
+    _first_run_cached = True
     return True
 
 

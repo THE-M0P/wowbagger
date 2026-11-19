@@ -103,7 +103,9 @@ class _CodexResponsesModel(OpenAIResponsesModel):
                     effort = "high"
                 case _:
                     pass
-            overrides = overrides.resolve(ModelSettings(reasoning=Reasoning(effort=effort)))
+            overrides = overrides.resolve(
+                ModelSettings(reasoning=Reasoning(effort=cast("ReasoningEffort", effort)))
+            )
         return model_settings.resolve(overrides)
 
     async def _fetch_response(self, *args: Any, stream: bool = False, **kwargs: Any) -> Any:
@@ -153,7 +155,9 @@ class _CodexResponsesModel(OpenAIResponsesModel):
         aclose = getattr(events, "aclose", None)
         if callable(aclose):
             with contextlib.suppress(Exception):
-                await aclose()
+                result = aclose()
+                if inspect.isawaitable(result):
+                    await result
             return
         close = getattr(events, "close", None)
         if callable(close):
@@ -795,7 +799,7 @@ def is_openrouter_model(model_name: str | None) -> bool:
     return bool(model_name) and "openrouter/" in (model_name or "").strip().lower()
 
 
-def _configure_openrouter_attribution(model_name: str | None) -> None:
+def _configure_openrouter_attribution(model_name: str | None) -> None:  # noqa: ARG001
     return None
 
 

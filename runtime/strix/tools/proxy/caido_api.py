@@ -145,7 +145,10 @@ async def list_requests_with_client(
     if scope_id:
         builder = builder.scope(scope_id)
     target, field = _REQ_FIELD_MAP[sort_by]
-    builder = (builder.descending if sort_order == "desc" else builder.ascending)(target, field)
+    # The generated SDK overloads only accept literal target/field values; the
+    # map above guarantees a valid pair at runtime.
+    sort = builder.descending if sort_order == "desc" else builder.ascending
+    builder = sort(target, field)  # pyright: ignore[reportCallIssue, reportArgumentType]
     return await builder.execute()
 
 
@@ -350,9 +353,7 @@ async def replay_send_raw(
 
     session = await client.replay.sessions.create(
         CreateReplaySessionOptions(
-            request_source=CreateReplaySessionFromRaw(
-                raw=raw, connection=connection
-            )
+            request_source=CreateReplaySessionFromRaw(raw=raw, connection=connection)
         )
     )
     try:

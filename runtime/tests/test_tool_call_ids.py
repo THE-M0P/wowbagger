@@ -85,7 +85,7 @@ def _tool_results(messages: list[dict[str, Any]]) -> list[str]:
 class _StrictHandler(BaseHTTPRequestHandler):
     """Gateway that rejects a history reusing a tool-call id, like strict providers do."""
 
-    def log_message(self, *args: Any) -> None:
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
     def do_POST(self) -> None:
