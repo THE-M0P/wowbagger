@@ -212,8 +212,8 @@ def test_chain_uses_persistent_sandbox(env, capsys, monkeypatch):
     """Every run shares one session key + Caido reuse; clean end tears down."""
     reaped: list[tuple[str, float]] = []
     torn_down: list[str] = []
-    monkeypatch.setattr(engage, "_reap_stale_sandbox", lambda k, t: reaped.append((k, t)))
-    monkeypatch.setattr(engage, "_teardown_sandbox", lambda k: torn_down.append(k))
+    monkeypatch.setattr(engage, "_reap_stale_sandbox", lambda k, t, *a: reaped.append((k, t)))
+    monkeypatch.setattr(engage, "_teardown_sandbox", lambda k, *a: torn_down.append(k))
 
     # Pre-seed findings so both rounds run an audit (full E/A/E/A sequence).
     env["engagement"].mkdir(parents=True)
@@ -249,8 +249,8 @@ def test_chain_uses_persistent_sandbox(env, capsys, monkeypatch):
 def test_chain_abort_leaves_sandbox_running(env, capsys, monkeypatch):
     """An aborted chain keeps the container for post-mortem; TTL reaps it later."""
     torn_down: list[str] = []
-    monkeypatch.setattr(engage, "_reap_stale_sandbox", lambda k, t: None)
-    monkeypatch.setattr(engage, "_teardown_sandbox", lambda k: torn_down.append(k))
+    monkeypatch.setattr(engage, "_reap_stale_sandbox", lambda k, t, *a: None)
+    monkeypatch.setattr(engage, "_teardown_sandbox", lambda k, *a: torn_down.append(k))
     monkeypatch.setenv("STRIX_FAKE_FAIL", "1")
 
     rc = _run(env, capsys, rounds=2, stop_on_dry=3)

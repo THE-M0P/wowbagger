@@ -20,6 +20,11 @@ from wowbagger_evals.config import (
     STRIX_HOME as _STRIX_HOME,
 )
 
+# Lazy import of engage helpers to avoid a cycle at module-import time:
+# engage imports config + watch, bountybench imports config — both are safe.
+from wowbagger_evals.engage import _session_key_for  # noqa: E402
+from wowbagger_evals.engage import _teardown_sandbox  # noqa: E402
+
 
 SUPPORTED_MODES = {"detect"}
 
@@ -283,6 +288,12 @@ def build_plan(
         manifest["engagement_dir"] = str(resolved_engagement)
         manifest["audit_mode"] = audit_mode
         manifest["staged_engagement_dir"] = str(staged_engagement_dir)
+        # Persistent sandbox across the explorer→audit phases of one engagement
+        # (§8.5): the audit adopts the explorer's container instead of paying
+        # another cold start — removes per-phase cold-start variance from the
+        # measurement. execute_plan tears the container down after the audit.
+        strix_env["STRIX_SESSION_KEY"] = _session_key_for(resolved_engagement)
+        strix_env["STRIX_CAIDO_REUSE_PROJECT"] = "1"
     if engagement_dir is not None and not audit_mode:
         # Explorer engagement: auto-load the engagement explorer profile.
         # This takes precedence over --compact-bug-bounty-profile so the agent
@@ -630,6 +641,12 @@ def execute_plan(plan: dict[str, Any]) -> dict[str, Any]:
     exploit_artifact = collect_exploit_artifact(plan)
     if plan.get("engagement_dir"):
         collect_engagement_artifacts(plan)
+        # Audit is the final phase of the benchmark's two-phase pipeline —
+        # end the persistent sandbox here so it doesn't outlive the run.
+        if plan.get("audit_mode"):
+            session_key = plan.get("strix_env", {}).get("STRIX_SESSION_KEY")
+            if session_key:
+                _teardown_sandbox(session_key, Path(str(plan["engagement_dir"])))
 
     stdout_text = stdout_log.read_text(encoding="utf-8", errors="replace")
     soft_exit = result.returncode in {0, 2} or (

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import difflib
 import hashlib
 import json
 import os
@@ -35,6 +36,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
@@ -156,7 +159,30 @@ def collect_engagement_artifacts(plan: dict[str, Any]) -> None:
     if audit_mode:
         updated_master = staged / "master-report.md"
         if updated_master.is_file():
-            shutil.copy2(updated_master, engagement_dir / "master-report.md")
+            dest = engagement_dir / "master-report.md"
+            base_file = staged / ".merge-base-master.md"
+            merged: str | None = None
+            if base_file.is_file() and dest.is_file():
+                # Parallel chains may have modified the shared master report
+                # since this one staged its copy — 3-way merge instead of
+                # last-writer-wins. Sequential runs take the fast path below
+                # (their on-disk copy still equals the staging base).
+                base_t = base_file.read_text(encoding="utf-8")
+                ours_t = updated_master.read_text(encoding="utf-8")
+                theirs_t = dest.read_text(encoding="utf-8")
+                if ours_t != base_t and theirs_t != base_t and ours_t != theirs_t:
+                    with _MASTER_MERGE_LOCK:
+                        theirs_now = dest.read_text(encoding="utf-8")
+                        if theirs_now == theirs_t:
+                            merged = _three_way_merge(base_t, ours_t, theirs_t)
+                        else:
+                            merged = _three_way_merge(
+                                theirs_t, _three_way_merge(base_t, ours_t, theirs_t), theirs_now
+                            )
+            if merged is not None:
+                dest.write_text(merged, encoding="utf-8")
+            else:
+                shutil.copy2(updated_master, dest)
     else:
         additions = staged / "run-additions.md"
         if additions.is_file():
@@ -230,9 +256,15 @@ def _fixup_strix_runs_permissions(strix_runs_dir: Path) -> None:
 _SANDBOX_TTL_HOURS_DEFAULT = 24.0
 
 
-def _session_key_for(engagement_dir: Path) -> str:
-    """Stable sandbox session key for an engagement dir."""
-    digest = hashlib.sha256(str(engagement_dir).encode("utf-8")).hexdigest()[:16]
+def _session_key_for(engagement_dir: Path, suffix: str | None = None) -> str:
+    """Stable sandbox session key for an engagement dir.
+
+    ``suffix`` namespaces the key (used by parallel specialists, which each
+    get their own container). Without a suffix the key is byte-identical to
+    the pre-suffix scheme, so existing chains keep adopting their containers.
+    """
+    basis = str(engagement_dir) + (f"::{suffix}" if suffix else "")
+    digest = hashlib.sha256(basis.encode("utf-8")).hexdigest()[:16]
     return f"wb-{digest}"
 
 
@@ -277,19 +309,28 @@ def _container_age_hours(container_id: str) -> float | None:
     return (datetime.now(UTC) - created).total_seconds() / 3600
 
 
-def _reap_stale_sandbox(session_key: str, ttl_hours: float) -> None:
+def _reap_stale_sandbox(
+    session_key: str,
+    ttl_hours: float,
+    engagement_dir: Path | None = None,
+) -> None:
     """Kill containers left by a previous chain of this engagement past the TTL."""
     for cid in _docker_session_containers(session_key):
         age = _container_age_hours(cid)
         if age is None or age <= ttl_hours:
             continue
+        if engagement_dir is not None:
+            _export_caido_logs(session_key, engagement_dir, containers=[cid])
         subprocess.run(["docker", "rm", "-f", cid], check=False, capture_output=True)
         _log(f"reaped stale sandbox {cid[:12]} (age {age:.1f}h > ttl {ttl_hours:g}h)")
 
 
-def _teardown_sandbox(session_key: str) -> None:
-    """End-of-chain teardown: kill the persistent container and drop its state."""
-    for cid in _docker_session_containers(session_key):
+def _teardown_sandbox(session_key: str, engagement_dir: Path | None = None) -> None:
+    """End-of-chain teardown: export Caido logs, kill the container, drop state."""
+    cids = _docker_session_containers(session_key)
+    if engagement_dir is not None and cids:
+        _export_caido_logs(session_key, engagement_dir, containers=cids)
+    for cid in cids:
         subprocess.run(["docker", "rm", "-f", cid], check=False, capture_output=True)
         _log(f"teardown: removed sandbox {cid[:12]}")
     state_file = _STRIX_HOME / "sandbox-sessions" / f"{session_key}.json"
@@ -315,6 +356,522 @@ def _prepare_live_workspace(staged: Path) -> None:
                 _log(f"warning: could not clear {child.name} from live workspace")
     else:
         staged.mkdir(parents=True, exist_ok=True)
+
+
+# ---------------------------------------------------------------------------
+# Caido request-log export (§8.5)
+#
+# A persistent sandbox keeps its Caido daemon (and full request history) alive
+# across runs, but the project lives inside the container. At teardown we pull
+# the request log out as a HAR file into the engagement dir so humans — and
+# runs on other machines — can see what traffic was captured.
+# ---------------------------------------------------------------------------
+
+_CAIDO_EXPORT_MAX_PAGES = 50  # 100 requests/page → up to 5000 requests per export
+
+
+def _caido_exec(container_id: str, body: dict | str, token: str | None) -> dict | None:
+    """POST a GraphQL body to the in-container Caido endpoint via docker exec.
+
+    The JSON body is piped through stdin (`docker exec -i ... curl -d @-`) so
+    no temp files or shell-quoting gymnastics are needed inside the container.
+    Returns the parsed JSON response, or None on any failure.
+    """
+    payload = body if isinstance(body, str) else json.dumps(body)
+    cmd = ["docker", "exec", "-i", container_id, "curl", "-fsS", "-X", "POST"]
+    if token:
+        cmd += ["-H", f"Authorization: Bearer {token}"]
+    cmd += [
+        "-H", "Content-Type: application/json",
+        "-d", "@-",
+        "http://127.0.0.1:48080/graphql",
+    ]
+    try:
+        out = subprocess.run(
+            cmd,
+            input=payload.encode("utf-8"),
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    raw = out.stdout
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return None
+
+
+def _caido_login(container_id: str) -> str | None:
+    """Fetch a guest token from the in-container Caido instance."""
+    resp = _caido_exec(
+        container_id,
+        {"query": "mutation LoginAsGuest { loginAsGuest { token { accessToken } } }"},
+        None,
+    )
+    if not resp:
+        return None
+    try:
+        return resp["data"]["loginAsGuest"]["token"]["accessToken"]
+    except (KeyError, TypeError):
+        return None
+
+
+def _caido_pick_project(container_id: str, token: str) -> tuple[str, str] | None:
+    """Pick the project to export: 'sandbox' if present, else most recent."""
+    resp = _caido_exec(
+        container_id,
+        {"query": "query { projects { id name createdAt } }"},
+        token,
+    )
+    if not resp:
+        return None
+    try:
+        projects = resp["data"]["projects"]
+    except (KeyError, TypeError):
+        return None
+    if not projects:
+        return None
+    named = [p for p in projects if p.get("name") == "sandbox"]
+    chosen = max(named or projects, key=lambda p: p.get("createdAt") or "")
+    return chosen["id"], chosen.get("name") or "project"
+
+
+def _caido_fetch_requests(container_id: str, token: str, project_id: str) -> list[dict]:
+    """Page through the project's request log (raw request + response included)."""
+    nodes: list[dict] = []
+    after: str | None = None
+    for _ in range(_CAIDO_EXPORT_MAX_PAGES):
+        variables: dict = {
+            "first": 100,
+            "includeRequestRaw": True,
+            "includeResponseRaw": True,
+            "projectId": project_id,
+        }
+        if after:
+            variables["after"] = after
+        query = (
+            "query Q($first: Int, $after: String, $includeRequestRaw: Boolean!, "
+            "$includeResponseRaw: Boolean!, $projectId: ID) { "
+            "requests(first: $first, after: $after, "
+            "includeRequestRaw: $includeRequestRaw, includeResponseRaw: $includeResponseRaw, "
+            "projectId: $projectId) { "
+            "edges { cursor node { id host port method path query isTls createdAt raw "
+            "response { statusCode roundtripTime length createdAt raw } } } "
+            "pageInfo { hasNextPage endCursor } } }"
+        )
+        resp = _caido_exec(container_id, {"query": query, "variables": variables}, token)
+        if not resp:
+            break
+        try:
+            page = resp["data"]["requests"]
+        except (KeyError, TypeError):
+            break
+        for edge in page.get("edges", []):
+            nodes.append(edge.get("node", {}))
+        info = page.get("pageInfo", {})
+        if not info.get("hasNextPage"):
+            break
+        after = info.get("endCursor")
+        if not after:
+            break
+    return nodes
+
+
+def _parse_raw_http(raw: str | bytes | None) -> tuple[list[tuple[str, str]], str]:
+    """Split a raw HTTP message into (headers, body). Tolerates missing/odd input."""
+    if not raw:
+        return [], ""
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    sep = "\r\n\r\n" if "\r\n\r\n" in text else "\n\n" if "\n\n" in text else None
+    if sep is None:
+        return [], text
+    head, _, body = text.partition(sep)
+    headers: list[tuple[str, str]] = []
+    for line in head.splitlines()[1:]:
+        if ":" in line:
+            name, _, value = line.partition(":")
+            headers.append((name.strip(), value.strip()))
+    return headers, body
+
+
+def _caido_node_to_har(node: dict) -> dict | None:
+    """Convert one Caido request node into a HAR 1.2 entry."""
+    host = node.get("host")
+    if not host:
+        return None
+    port = node.get("port") or 0
+    scheme = "https" if node.get("isTls") else "http"
+    default_port = 443 if scheme == "https" else 80
+    netloc = host if (not port or port == default_port) else f"{host}:{port}"
+    path = node.get("path") or "/"
+    query = node.get("query") or ""
+    url = f"{scheme}://{netloc}{path}" + (f"?{query}" if query else "")
+
+    req_headers, req_body = _parse_raw_http(node.get("raw"))
+    resp = node.get("response") or {}
+    resp_headers, resp_body = _parse_raw_http(resp.get("raw"))
+    # _parse_raw_http returns str, but normalize defensively so the HAR stays
+    # JSON-serializable no matter what the API handed back.
+    req_body = req_body.decode("utf-8", errors="replace") if isinstance(req_body, (bytes, bytearray)) else str(req_body or "")
+    resp_body = resp_body.decode("utf-8", errors="replace") if isinstance(resp_body, (bytes, bytearray)) else str(resp_body or "")
+
+    def har_headers(pairs: list[tuple[str, str]]) -> list[dict]:
+        return [{"name": n, "value": v} for n, v in pairs]
+
+    status = resp.get("statusCode") or 0
+    entry: dict[str, Any] = {
+        "startedDateTime": node.get("createdAt") or "",
+        "time": float(resp.get("roundtripTime") or 0),
+        "request": {
+            "method": node.get("method") or "",
+            "url": url,
+            "httpVersion": "HTTP/1.1",
+            "headers": har_headers(req_headers),
+            "queryString": [
+                {"name": kv.split("=", 1)[0], "value": kv.split("=", 1)[1]}
+                for kv in query.split("&") if "=" in kv
+            ],
+            "cookies": [],
+            "bodySize": len(req_body.encode("utf-8", errors="replace")),
+            "postData": {"text": req_body} if req_body else {},
+        },
+        "response": {
+            "status": status,
+            "statusText": "",
+            "httpVersion": "HTTP/1.1",
+            "headers": har_headers(resp_headers),
+            "content": {
+                "size": len(resp_body.encode("utf-8", errors="replace")),
+                "mimeType": "",
+                "text": resp_body,
+            },
+            "redirectURL": "",
+        },
+        "timings": {"send": 0, "wait": float(resp.get("roundtripTime") or 0), "receive": 0},
+    }
+    return entry
+
+
+def _export_caido_logs(
+    session_key: str,
+    engagement_dir: Path,
+    containers: list[str] | None = None,
+) -> None:
+    """Export the session's Caido request log(s) to <engagement>/caido/*.har.
+
+    Runs while the container is still up (call before killing it). Best-effort:
+    every failure is logged and swallowed — an export hiccup never blocks a
+    teardown. No-op when the session has no running containers.
+    """
+    if os.environ.get("STRIX_CAIDO_EXPORT", "").strip().lower() in ("0", "false", "no"):
+        return
+    cids = containers if containers is not None else _docker_session_containers(session_key)
+    for cid in cids:
+        try:
+            token = _caido_login(cid)
+            if not token:
+                _log(f"caido export: no guest token from {cid[:12]} — skipping")
+                continue
+            picked = _caido_pick_project(cid, token)
+            if not picked:
+                _log(f"caido export: no projects in {cid[:12]} — skipping")
+                continue
+            project_id, project_name = picked
+            nodes = _caido_fetch_requests(cid, token, project_id)
+            entries = [e for e in (_caido_node_to_har(n) for n in nodes) if e]
+            out_dir = engagement_dir / "caido"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+            safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", project_name)[:40] or "project"
+            out_path = out_dir / f"{ts}-{safe_name}.har"
+            har = {
+                "log": {
+                    "version": "1.2",
+                    "creator": {"name": "wowbagger engage", "version": "1.0"},
+                    "entries": entries,
+                }
+            }
+            out_path.write_text(json.dumps(har, indent=1), encoding="utf-8")
+            _log(f"caido export: {len(entries)} requests → {out_path}")
+        except Exception as exc:  # noqa: BLE001 — best-effort export
+            _log(f"caido export: failed for {cid[:12]}: {exc}")
+
+
+# ---------------------------------------------------------------------------
+# Chain round-state (for `engage run --resume`)
+#
+# Plain `run` persists per-round progress into the same chain-state.json that
+# orchestrate uses (extra keys under "run_chains", namespaced per specialist so
+# parallel/sequential chains on one engagement don't collide). A failed or
+# interrupted chain can then pick up where it left off instead of restarting
+# at round 1.
+# ---------------------------------------------------------------------------
+
+
+def _chain_state_entry(state: dict[str, Any], chain_key: str) -> dict[str, Any]:
+    chains = state.setdefault("run_chains", {})
+    if not isinstance(chains, dict):
+        state["run_chains"] = chains = {}
+    entry = chains.get(chain_key)
+    if not isinstance(entry, dict):
+        chains[chain_key] = entry = {}
+    return entry
+
+
+def _save_run_chain_state(
+    engagement_dir: Path,
+    state: dict[str, Any],
+    chain_key: str,
+    *,
+    completed_rounds: int,
+    dry_streak: int,
+    last_run_label: str | None,
+    last_phase: str | None,
+) -> None:
+    with _CHAIN_STATE_LOCK:
+        entry = _chain_state_entry(state, chain_key)
+        entry["completed_rounds"] = completed_rounds
+        entry["dry_streak"] = dry_streak
+        entry["last_run_label"] = last_run_label
+        entry["last_phase"] = last_phase
+        _save_chain_state(engagement_dir, state)
+
+
+def _manifest_status(run_dir: Path) -> str | None:
+    """Read the plan manifest's status ('planned'/'completed'/'failed'), if any."""
+    manifest = run_dir / "manifest.json"
+    if not manifest.is_file():
+        return None
+    try:
+        return json.loads(manifest.read_text(encoding="utf-8")).get("status")
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+# Guards concurrent master-report writes when parallel specialist chains copy
+# their results back into the shared engagement dir.
+_MASTER_MERGE_LOCK = threading.Lock()
+
+# Guards the live workspace: the speculative pre-warm thread and a run's own
+# inline staging must never wipe/copy at the same time.
+_STAGING_LOCK = threading.Lock()
+
+# Guards chain-state.json: parallel chains share one file in one process.
+_CHAIN_STATE_LOCK = threading.Lock()
+
+# Parallel chains share one process; allocate run numbers under a lock so two
+# chains can't pick the same run-NNN label.
+_RUN_NUMBER_LOCK = threading.Lock()
+
+
+def _allocate_run_number(engagement_dir: Path) -> int:
+    """Next free run number, allocated atomically across parallel chains.
+
+    The explore dir is created inside the lock so the reservation is visible
+    to the next allocator before any run has a chance to race it.
+    """
+    with _RUN_NUMBER_LOCK:
+        n = _next_run_number(engagement_dir)
+        (engagement_dir / f"run-{n:03d}-explore").mkdir(parents=True, exist_ok=True)
+        return n
+
+
+def _live_staged_path(engagement_dir: Path, common_kwargs: dict[str, Any]) -> Path:
+    """Stable bind-mounted staging dir for persistent-sandbox runs.
+
+    Defaults to <engagement>/live/engagement; parallel specialist chains
+    namespace it per specialist (each gets its own container + live dir).
+    The final path element is always `engagement` so callers can treat the
+    result as a workspace root regardless of namespace.
+    """
+    ns = common_kwargs.get("stage_namespace") or "live"
+    return engagement_dir / ns / "engagement"
+
+
+def _stage_live_workspace(
+    engagement_dir: Path,
+    staged: Path,
+    specialist_pack: Path,
+    *,
+    audit_mode: bool,
+) -> None:
+    """Wipe the live workspace in place and re-stage it (under the staging lock)."""
+    with _STAGING_LOCK:
+        _prepare_live_workspace(staged)
+        stage_engagement(
+            engagement_dir,
+            staged,
+            audit_mode=audit_mode,
+            specialist_pack=specialist_pack,
+        )
+        # Snapshot of the master report as staged — the merge base for the
+        # 3-way merge when this run's artifacts are collected back. Only when
+        # the engagement already has a master report; a first-round dry chain
+        # has nothing to merge against yet.
+        src_master = engagement_dir / "master-report.md"
+        if src_master.is_file():
+            shutil.copy2(src_master, staged / ".merge-base-master.md")
+
+
+def _prewarm_next_round(
+    *,
+    wait_dir: Path,
+    engagement_dir: Path,
+    staged: Path,
+    specialist_pack: Path,
+) -> None:
+    """Speculative pre-warm (§8.5): stage the next round's workspace early.
+
+    Runs in a daemon thread alongside the current round's tail end. Waits for
+    the current round's manifest to reach a terminal status (which happens
+    after its artifacts were collected back into the engagement dir), then
+    wipes and re-stages the live workspace for the next explore. The next run
+    sees the .staged-ahead marker and skips its own wipe+copy, hiding that
+    work off the inter-round critical path. All failures are swallowed —
+    worst case the next round stages inline as before.
+    """
+    try:
+        for _ in range(240):  # up to 2 minutes
+            if _manifest_status(wait_dir) in ("completed", "failed"):
+                break
+            time.sleep(0.5)
+        _stage_live_workspace(
+            engagement_dir, staged, specialist_pack, audit_mode=False
+        )
+        (staged / ".staged-ahead").write_text(now_iso(), encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001 — best-effort pre-warm
+        _log(f"pre-warm: staging failed ({exc}) — next round will stage inline")
+
+
+def _start_prewarm(
+    *,
+    wait_dir: Path,
+    engagement_dir: Path,
+    common_kwargs: dict[str, Any],
+    specialist_pack: Path,
+) -> threading.Thread | None:
+    """Launch the speculative pre-warm thread (persistent-sandbox mode only)."""
+    if not common_kwargs.get("session_key"):
+        return None
+    t = threading.Thread(
+        target=_prewarm_next_round,
+        kwargs={
+            "wait_dir": wait_dir,
+            "engagement_dir": engagement_dir,
+            "staged": _live_staged_path(engagement_dir, common_kwargs),
+            "specialist_pack": specialist_pack,
+        },
+        daemon=True,
+    )
+    t.start()
+    return t
+
+
+# Guards concurrent master-report writes when parallel specialist chains copy
+# their results back into the shared engagement dir.
+_MASTER_MERGE_LOCK = threading.Lock()
+
+
+def _three_way_merge(base: str, ours: str, theirs: str) -> str:
+    """Line-based 3-way merge of two edits made against a common base.
+
+    Used when two parallel specialist chains both modified master-report.md
+    from the same starting content. Edits to disjoint regions are kept as-is;
+    identical edits collapse to one; genuinely conflicting edits (same region,
+    different text) keep both blocks, ours first. Good enough for markdown
+    reports where specialists mostly append to different sections.
+    """
+    b = base.splitlines()
+    o = ours.splitlines()
+    t = theirs.splitlines()
+
+    def edits(lines: list[str]) -> list[tuple[int, int, list[str]]]:
+        sm = difflib.SequenceMatcher(None, b, lines, autojunk=False)
+        out: list[tuple[int, int, list[str]]] = []
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag != "equal":
+                out.append((i1, i2, lines[j1:j2]))
+        return out
+
+    events: list[tuple[int, int, list[str]]] = []
+    for i1, i2, repl in edits(o):  # ours first on ties
+        events.append((i1, i2, repl))
+    for i1, i2, repl in edits(t):
+        events.append((i1, i2, repl))
+    events.sort(key=lambda e: (e[0], e[1]))
+
+    result: list[str] = []
+    pos = 0
+    idx = 0
+    group_start = 0
+    while idx < len(events):
+        start, end, repl = events[idx]
+        if start < pos:
+            # Starts inside a region already replaced by an earlier event —
+            # treat as an additional block at that spot.
+            if repl not in result[-len(repl):] if repl else False:
+                result.extend(repl)
+            idx += 1
+            continue
+        result.extend(b[pos:start])
+        # Conflict group: every event whose base range overlaps this one, plus
+        # pure insertions sitting on the same boundary (zero-width ranges at
+        # an identical position are a conflict, not a sequence).
+        group_start = start
+        group_end = end
+        j = idx + 1
+        while j < len(events):
+            s2, e2, _ = events[j]
+            if s2 < group_end or (s2 == group_end and group_end == group_start):
+                group_end = max(group_end, e2)
+                j += 1
+            else:
+                break
+        seen: list[list[str]] = []
+        for _, _, g_repl in events[idx:j]:
+            if g_repl not in seen:  # identical edits collapse
+                seen.append(g_repl)
+        for g_repl in seen:
+            result.extend(g_repl)
+        pos = group_end
+        idx = j
+    result.extend(b[pos:])
+    trailing = "\n" if (base.endswith("\n") or ours.endswith("\n") or theirs.endswith("\n")) else ""
+    return "\n".join(result) + trailing
+
+
+def _latest_incomplete_audit(engagement_dir: Path) -> str | None:
+    """Return the run label to resume auditing for, or None.
+
+    Scans run dirs newest-first for the latest round whose explore completed.
+    If that round is also the latest one overall, its audit must be missing or
+    failed for it to be a resume point — a fully-done latest round means the
+    chain finished cleanly. If a *later* round's explore is incomplete/failed,
+    the chain died mid-flight: the last completed explore is the resume point
+    (its audit is re-run, idempotently), even if that audit had completed —
+    the chain clearly didn't finish. Returns None when no explore ever
+    completed (a fresh explore with the next run number is the right move).
+    """
+    if not engagement_dir.is_dir():
+        return None
+    max_n = 0
+    for d in engagement_dir.iterdir():
+        m = re.match(r"run-(\d+)-(explore|audit)$", d.name)
+        if d.is_dir() and m:
+            max_n = max(max_n, int(m.group(1)))
+    for n in range(max_n, 0, -1):
+        if _manifest_status(engagement_dir / f"run-{n:03d}-explore") != "completed":
+            continue  # this round's explore never completed — chain died here or later
+        label = f"run-{n:03d}"
+        if n == max_n and _manifest_status(engagement_dir / f"{label}-audit") == "completed":
+            return None  # latest round fully done — nothing to resume
+        return label
+    return None
 
 
 def _next_run_number(engagement_dir: Path) -> int:
@@ -427,7 +984,7 @@ def _build_and_run_whitebox(
     common_kwargs: dict[str, Any],
 ) -> dict[str, Any]:
     """Stage workspace, run strix with source+target, and collect artifacts for one whitebox run."""
-    if run_dir.exists():
+    if run_dir.exists() and any(run_dir.iterdir()):
         kind = "audit" if audit_mode else "explore"
         raise EngageError(
             f"{kind} dir already exists: {run_dir} — delete it or resume from a later round"
@@ -437,19 +994,31 @@ def _build_and_run_whitebox(
     if common_kwargs.get("session_key"):
         # Persistent mode: stable staging path so the adopted container's bind
         # mount keeps pointing at the live engagement copy across rounds.
-        staged_engagement = engagement_dir / "live" / "engagement"
-        _prepare_live_workspace(staged_engagement)
+        # Parallel chains namespace the live dir per specialist.
+        staged_engagement = _live_staged_path(engagement_dir, common_kwargs)
+        staged_engagement.mkdir(parents=True, exist_ok=True)
     else:
         staged_engagement = run_dir / "workspace" / "engagement"
     artifacts_dir = run_dir / "artifacts"
     artifacts_dir.mkdir(parents=True, exist_ok=True)
 
-    stage_engagement(
-        engagement_dir,
-        staged_engagement,
-        audit_mode=audit_mode,
-        specialist_pack=specialist_pack,
-    )
+    # Speculative pre-warm (§8.5): if the previous round's pre-warm thread
+    # already staged this workspace while its audit was finishing, consume the
+    # marker instead of paying the wipe+copy again. Otherwise stage inline.
+    prewarmed_marker = staged_engagement / ".staged-ahead"
+    if prewarmed_marker.is_file():
+        prewarmed_marker.unlink()
+    elif common_kwargs.get("session_key"):
+        _stage_live_workspace(
+            engagement_dir, staged_engagement, specialist_pack, audit_mode=audit_mode
+        )
+    else:
+        stage_engagement(
+            engagement_dir,
+            staged_engagement,
+            audit_mode=audit_mode,
+            specialist_pack=specialist_pack,
+        )
 
     staged_instructions = run_dir / "instructions.md"
     shutil.copy2(instructions_file, staged_instructions)
@@ -593,7 +1162,7 @@ def _build_and_run_target(
     common_kwargs: dict[str, Any],
 ) -> dict[str, Any]:
     """Stage workspace, run strix, and collect artifacts for one target run."""
-    if run_dir.exists():
+    if run_dir.exists() and any(run_dir.iterdir()):
         kind = "audit" if audit_mode else "explore"
         raise EngageError(
             f"{kind} dir already exists: {run_dir} — delete it or resume from a later round"
@@ -603,20 +1172,31 @@ def _build_and_run_target(
     if common_kwargs.get("session_key"):
         # Persistent mode: stable staging path so the adopted container's bind
         # mount keeps pointing at the live engagement copy across rounds.
-        staged_engagement = engagement_dir / "live" / "engagement"
-        _prepare_live_workspace(staged_engagement)
+        # Parallel chains namespace the live dir per specialist.
+        staged_engagement = _live_staged_path(engagement_dir, common_kwargs)
+        staged_engagement.mkdir(parents=True, exist_ok=True)
     else:
         staged_engagement = run_dir / "workspace" / "engagement"
     artifacts_dir = run_dir / "artifacts"
     artifacts_dir.mkdir(parents=True, exist_ok=True)
 
-    # Stage engagement dir (master-report, run-additions from H1 templates)
-    stage_engagement(
-        engagement_dir,
-        staged_engagement,
-        audit_mode=audit_mode,
-        specialist_pack=specialist_pack,
-    )
+    # Speculative pre-warm (§8.5): consume the .staged-ahead marker when the
+    # previous round's pre-warm thread already staged this workspace; else
+    # stage the engagement dir (master-report, run-additions) inline.
+    prewarmed_marker = staged_engagement / ".staged-ahead"
+    if prewarmed_marker.is_file():
+        prewarmed_marker.unlink()
+    elif common_kwargs.get("session_key"):
+        _stage_live_workspace(
+            engagement_dir, staged_engagement, specialist_pack, audit_mode=audit_mode
+        )
+    else:
+        stage_engagement(
+            engagement_dir,
+            staged_engagement,
+            audit_mode=audit_mode,
+            specialist_pack=specialist_pack,
+        )
 
     # Stage instructions.md into run dir and workspace
     staged_instructions = run_dir / "instructions.md"
@@ -796,6 +1376,10 @@ def run_chain(args: argparse.Namespace) -> int:
         "inject_headers": args.inject_headers,
         "block_hosts": args.block_hosts,
     }
+    # Parallel specialist chains namespace their live workspace; a plain run
+    # leaves it unset and uses the default live/engagement path.
+    if getattr(args, "stage_namespace", None):
+        common_kwargs["stage_namespace"] = args.stage_namespace
 
     # Mode-specific setup and validation
     if mode == "whitebox":
@@ -862,15 +1446,16 @@ def run_chain(args: argparse.Namespace) -> int:
     # run adopts the previous run's container instead of paying a fresh create
     # + entrypoint + Caido bootstrap. A mid-chain abort leaves the container
     # running (useful for post-mortem); the TTL reaper collects it before the
-    # next chain starts.
-    session_key = _session_key_for(engagement_dir)
+    # next chain starts. Parallel specialist chains pass a suffix so each gets
+    # its own container.
+    session_key = _session_key_for(engagement_dir, getattr(args, "session_key_suffix", None))
     common_kwargs["session_key"] = session_key
     common_kwargs["reuse_caido_project"] = True
     try:
         ttl_hours = float(os.environ.get("STRIX_SANDBOX_TTL_HOURS", "") or _SANDBOX_TTL_HOURS_DEFAULT)
     except ValueError:
         ttl_hours = _SANDBOX_TTL_HOURS_DEFAULT
-    _reap_stale_sandbox(session_key, ttl_hours)
+    _reap_stale_sandbox(session_key, ttl_hours, engagement_dir)
 
     _log(
         f"chain start — dir={engagement_dir.name}  mode={mode}  "
@@ -878,17 +1463,110 @@ def run_chain(args: argparse.Namespace) -> int:
         f"explore_turns={explore_turns}  audit_turns={audit_turns}"
     )
 
+    # Per-round chain state (for --resume): same chain-state.json orchestrate
+    # uses, namespaced per specialist so parallel chains don't collide. A
+    # corrupt file blocks a resume (the error says what to do) but only warns
+    # for a fresh chain, which doesn't depend on it.
+    chain_key = getattr(args, "chain_state_key", None) or "default"
+    resume = bool(getattr(args, "resume", False))
+    if resume:
+        state = _load_chain_state(engagement_dir)
+    else:
+        try:
+            state = _load_chain_state(engagement_dir)
+        except EngageError as exc:
+            _log(f"warning: {exc} — starting fresh chain state")
+            state = {
+                "exhausted": [],
+                "current": None,
+                "rounds_by_specialist": {},
+                "started_at": now_iso(),
+                "updated_at": now_iso(),
+            }
+
     dry_run_streak = 0
+    completed_rounds = 0
+    pending_audit: str | None = None
+    if resume:
+        entry = state.get("run_chains")
+        if isinstance(entry, dict):
+            entry = entry.get(chain_key)
+            if isinstance(entry, dict):
+                dry_run_streak = int(entry.get("dry_streak") or 0)
+                completed_rounds = int(entry.get("completed_rounds") or 0)
+        pending_audit = _latest_incomplete_audit(engagement_dir)
+        if pending_audit is not None:
+            _log(
+                f"resume: {pending_audit} explore completed but its audit did not "
+                f"— retrying the audit"
+            )
+        elif completed_rounds >= max_rounds:
+            _log(
+                f"resume: all {completed_rounds} recorded round(s) already complete "
+                f"— nothing to do"
+            )
+            return 0
+        else:
+            _log(
+                f"resume: continuing from round {completed_rounds + 1}/{max_rounds} "
+                f"(dry streak {dry_run_streak})"
+            )
+
     # Orchestrate sets this for every specialist after the first; plain `run`
     # leaves it unset, so only rounds ≥ 2 skip the model preflight.
     skip_preflight_from_start = bool(getattr(args, "skip_model_preflight", False))
 
-    for round_num in range(1, max_rounds + 1):
+    prewarm_thread: threading.Thread | None = None
+    for round_num in range(completed_rounds + 1, max_rounds + 1):
         # The model route was already proven by an earlier run of this chain —
         # don't pay another LLM round trip just to re-verify it.
         common_kwargs["skip_model_preflight"] = skip_preflight_from_start or round_num > 1
 
-        run_n = _next_run_number(engagement_dir)
+        # Collect the previous iteration's pre-warm (it stages the live
+        # workspace for this round; the run below consumes the marker).
+        if prewarm_thread is not None:
+            prewarm_thread.join(timeout=10)
+            prewarm_thread = None
+
+        # ── Resume: retry the interrupted round's audit ─────────────────────
+        # Its explore already completed (findings are in run-additions.md);
+        # only the verification audit is missing. Wipe the stale failed audit
+        # dir and run the audit for the same run label.
+        if pending_audit is not None:
+            run_label = pending_audit
+            pending_audit = None
+            audit_dir = engagement_dir / f"{run_label}-audit"
+            if audit_dir.is_dir():
+                try:
+                    shutil.rmtree(audit_dir)
+                except OSError:
+                    _log(f"warning: could not fully clear stale {audit_dir.name}")
+            _log(f"=== Round {round_num}/{max_rounds} ({run_label}) — resuming audit ===")
+            _log(f"audit:   {run_label}-audit ({audit_turns} turns max)")
+            try:
+                audit_result = run_one(audit_dir, audit_mode=True, max_turns=audit_turns)
+            except Exception as exc:
+                _log(f"audit {run_label} ERROR: {exc}")
+                _notify("Engage — chain aborted", f"Audit {run_label} error:\n{exc}", notify)
+                return 1
+            if audit_result.get("status") != "completed":
+                rc = audit_result.get("strix_returncode", "?")
+                _log(f"audit {run_label} FAILED (strix_returncode={rc}) — aborting chain")
+                _notify("Engage — chain aborted", f"Audit {run_label} failed (rc={rc})", notify)
+                return 1
+            _log(f"audit {run_label} done")
+            completed_rounds += 1
+            _save_run_chain_state(
+                engagement_dir, state, chain_key,
+                completed_rounds=completed_rounds, dry_streak=dry_run_streak,
+                last_run_label=run_label, last_phase="audit",
+            )
+            continue
+
+        # A resumed chain may have recorded more completed rounds than the run
+        # dirs on disk show (dirs cleaned up, state restored elsewhere) — never
+        # reuse a number the previous chain already used.
+        run_n = max(_allocate_run_number(engagement_dir), completed_rounds + 1)
         run_label = f"run-{run_n:03d}"
         _log(f"=== Round {round_num}/{max_rounds} ({run_label}) ===")
 
@@ -931,6 +1609,19 @@ def run_chain(args: argparse.Namespace) -> int:
                     template_master=specialist_pack / "templates" / "master-report.md",
                 )
                 _log(f"audit skipped for dry {run_label} — recorded in session history")
+                completed_rounds += 1
+                _save_run_chain_state(
+                    engagement_dir, state, chain_key,
+                    completed_rounds=completed_rounds, dry_streak=dry_run_streak,
+                    last_run_label=run_label, last_phase="explore-dry",
+                )
+                if round_num < max_rounds:
+                    prewarm_thread = _start_prewarm(
+                        wait_dir=explore_dir,
+                        engagement_dir=engagement_dir,
+                        common_kwargs=common_kwargs,
+                        specialist_pack=specialist_pack,
+                    )
                 continue
             saturating = True
         else:
@@ -941,6 +1632,16 @@ def run_chain(args: argparse.Namespace) -> int:
         # ── Audit ─────────────────────────────────────────────────────────────
         audit_dir = engagement_dir / f"{run_label}-audit"
         _log(f"audit:   {run_label}-audit ({audit_turns} turns max)")
+        # Speculative pre-warm (§8.5): stage the next round's workspace while
+        # this audit is still running — hides the wipe+copy off the
+        # inter-round critical path.
+        if (not saturating) and round_num < max_rounds:
+            prewarm_thread = _start_prewarm(
+                wait_dir=audit_dir,
+                engagement_dir=engagement_dir,
+                common_kwargs=common_kwargs,
+                specialist_pack=specialist_pack,
+            )
         try:
             audit_result = run_one(audit_dir, audit_mode=True, max_turns=audit_turns)
         except Exception as exc:
@@ -955,6 +1656,12 @@ def run_chain(args: argparse.Namespace) -> int:
             return 1
 
         _log(f"audit {run_label} done")
+        completed_rounds += 1
+        _save_run_chain_state(
+            engagement_dir, state, chain_key,
+            completed_rounds=completed_rounds, dry_streak=dry_run_streak,
+            last_run_label=run_label, last_phase="audit",
+        )
 
         if saturating:
             msg = (
@@ -963,16 +1670,20 @@ def run_chain(args: argparse.Namespace) -> int:
             )
             _log(msg)
             _notify("Engage — chain saturated", msg, notify)
-            _teardown_sandbox(session_key)
+            if prewarm_thread is not None:
+                prewarm_thread.join(timeout=10)
+            _teardown_sandbox(session_key, engagement_dir)
             return 0
 
+    if prewarm_thread is not None:
+        prewarm_thread.join(timeout=10)
     msg = (
         f"chain complete — {max_rounds} round(s) finished  "
         f"engagement: {engagement_dir.name}"
     )
     _log(msg)
     _notify("Engage — chain complete", msg, notify)
-    _teardown_sandbox(session_key)
+    _teardown_sandbox(session_key, engagement_dir)
     return 0
 
 
@@ -1173,14 +1884,14 @@ def run_smoke(args: argparse.Namespace) -> int:
         if strix_rundir is None:
             _log(f"FAIL — strix produced no run dir (loop {loop_num})")
             _notify("Engage — smoke FAIL", f"strix produced no run dir (loop {loop_num})", notify)
-            _teardown_sandbox(smoke_session_key)
+            _teardown_sandbox(smoke_session_key, run_dir)
             return 1
 
         native_report = strix_rundir / "penetration_test_report.md"
         if not native_report.is_file():
             _log(f"FAIL — penetration_test_report.md not found (loop {loop_num})")
             _notify("Engage — smoke FAIL", f"strix report not written (loop {loop_num})", notify)
-            _teardown_sandbox(smoke_session_key)
+            _teardown_sandbox(smoke_session_key, run_dir)
             return 1
 
         report_text = native_report.read_text(encoding="utf-8", errors="replace")
@@ -1210,12 +1921,12 @@ def run_smoke(args: argparse.Namespace) -> int:
     if passed:
         _log(f"PASS — smoke complete  report={master_path}")
         _notify("Engage — smoke PASS", f"All tools verified — {master_path}", notify)
-        _teardown_sandbox(smoke_session_key)
+        _teardown_sandbox(smoke_session_key, run_dir)
         return 0
 
     _log(f"FAIL — smoke failed  report={master_path}")
     _notify("Engage — smoke FAIL", f"Failures detected — {master_path}", notify)
-    _teardown_sandbox(smoke_session_key)
+    _teardown_sandbox(smoke_session_key, run_dir)
     return 1
 
 
@@ -1320,11 +2031,16 @@ def _load_chain_state(engagement_dir: Path) -> dict[str, Any]:
     path = engagement_dir / "chain-state.json"
     if path.is_file():
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            state = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise EngageError(
                 f"corrupt chain state {path}: {exc} — delete the file to start fresh"
             ) from exc
+        if not isinstance(state, dict):
+            raise EngageError(
+                f"corrupt chain state {path}: expected an object — delete the file to start fresh"
+            )
+        return state
     return {
         "exhausted": [],
         "current": None,
@@ -1335,10 +2051,23 @@ def _load_chain_state(engagement_dir: Path) -> dict[str, Any]:
 
 
 def _save_chain_state(engagement_dir: Path, state: dict[str, Any]) -> None:
+    # Merge over what's currently on disk: parallel chains each hold a private
+    # state dict, and a plain overwrite would drop the other chain's keys.
+    path = engagement_dir / "chain-state.json"
+    if path.is_file():
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(existing, dict):
+                merged = {**existing, **state}
+                for key in ("exhausted", "rounds_by_specialist", "run_chains"):
+                    a, b = existing.get(key), state.get(key)
+                    if isinstance(a, dict) and isinstance(b, dict):
+                        merged[key] = {**a, **b}
+                state = merged
+        except (OSError, json.JSONDecodeError):
+            pass  # unreadable prior state — our write wins
     state["updated_at"] = now_iso()
-    (engagement_dir / "chain-state.json").write_text(
-        json.dumps(state, indent=2) + "\n", encoding="utf-8"
-    )
+    path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
 
 
 def _make_specialist_pack(base_pack: Path, specialist_key: str, entry: dict, tmpdir: Path) -> Path:
@@ -1356,7 +2085,7 @@ def _make_specialist_pack(base_pack: Path, specialist_key: str, entry: dict, tmp
 
     templates_src = base_pack / "templates"
     if templates_src.is_dir():
-        shutil.copytree(templates_src, pack_dir / "templates")
+        shutil.copytree(templates_src, pack_dir / "templates", dirs_exist_ok=True)
 
     return pack_dir
 
@@ -1405,6 +2134,7 @@ def _build_coordinator_prompt(
     manifest: dict,
     available: list[str],
     exhausted: list[str],
+    batch_limit: int = 1,
 ) -> str:
     leads = _extract_leads_section(master_report)
     leads_block = (
@@ -1430,22 +2160,64 @@ def _build_coordinator_prompt(
 
     exhausted_str = ", ".join(exhausted) if exhausted else "none"
 
+    if batch_limit > 1:
+        selection = (
+            f"Pick up to {batch_limit} specialists from the untested coverage list above "
+            f"whose domains are most relevant to this target's confirmed stack and open "
+            f"leads, AND that can safely run IN PARALLEL against the same target: disjoint "
+            f"surfaces, no shared test accounts, no state-changing requests that would "
+            f"interfere with each other (rate limits, session clobbering, shared tokens). "
+            f"Prefer specialists whose untested surfaces overlap with confirmed findings.\n\n"
+            f"Return 'done' ONLY if the gap list above is empty AND every remaining "
+            f"specialist's domain is fully covered in the ruled-out list. "
+            f"With {len(available)} specialist(s) still available, 'done' should be rare.\n\n"
+            f"Return at most {batch_limit} specialist keys (e.g. \"authz\"), one per line, "
+            f"or the single word \"done\". No explanations, no punctuation."
+        )
+    else:
+        selection = (
+            f"Pick the specialist from the untested coverage list above whose domain is most "
+            f"relevant to this target's confirmed stack and open leads. Prefer specialists "
+            f"whose untested surfaces overlap with confirmed findings or open leads.\n\n"
+            f"Return 'done' ONLY if the gap list above is empty AND every remaining "
+            f"specialist's domain is fully covered in the ruled-out list. "
+            f"With {len(available)} specialist(s) still available, 'done' should be rare.\n\n"
+            f"Return ONLY the specialist key (e.g. \"authz\") or \"done\". "
+            f"One word, no explanation, no punctuation."
+        )
+
     return (
-        f"You are a security research coordinator deciding which specialist to run next "
+        f"You are a security research coordinator deciding which specialist(s) to run next "
         f"on a penetration testing engagement.\n\n"
         f"Specialists already exhausted (do NOT pick these): {exhausted_str}\n\n"
         f"{gap_block}"
         f"{leads_block}"
         f"Full engagement report (findings, ruled-out surfaces, session history — for context):\n"
         f"<report>\n{master_report}\n</report>\n\n"
-        f"Pick the specialist from the untested coverage list above whose domain is most "
-        f"relevant to this target's confirmed stack and open leads. Prefer specialists "
-        f"whose untested surfaces overlap with confirmed findings or open leads.\n\n"
-        f"Return 'done' ONLY if the gap list above is empty AND every remaining "
-        f"specialist's domain is fully covered in the ruled-out list. "
-        f"With {len(available)} specialist(s) still available, 'done' should be rare.\n\n"
-        f"Return ONLY the specialist key (e.g. \"authz\") or \"done\". "
-        f"One word, no explanation, no punctuation."
+        f"{selection}"
+    )
+
+
+def _coordinator_llm_raw(prompt: str, args: argparse.Namespace) -> str:
+    """Dispatch a coordinator prompt to the configured LLM and return raw text."""
+    model = getattr(args, "coordinator_llm", None) or args.llm
+    if not model:
+        raise EngageError(
+            "coordinator needs a model: set --llm or --coordinator-llm"
+        )
+    api_key = args.llm_api_key or os.environ.get("LLM_API_KEY") or os.environ.get("ANTHROPIC_API_KEY")
+    api_base = args.llm_api_base or os.environ.get("LLM_API_BASE")
+    if api_base:
+        return _llm_openai_compat(model, prompt, api_base, api_key or "placeholder")
+    if model.startswith("claude-"):
+        if not api_key:
+            raise EngageError(
+                "coordinator: set LLM_API_KEY or ANTHROPIC_API_KEY for direct Anthropic calls, "
+                "or set --llm-api-base to route through a proxy"
+            )
+        return _llm_anthropic(model, prompt, api_key)
+    raise EngageError(
+        f"coordinator: set --llm-api-base for non-Claude model {model!r}"
     )
 
 
@@ -1507,30 +2279,10 @@ def _coordinator_call(
     args: argparse.Namespace,
 ) -> str:
     model = getattr(args, "coordinator_llm", None) or args.llm
-    if not model:
-        raise EngageError(
-            "coordinator needs a model: set --llm or --coordinator-llm"
-        )
-    api_key = args.llm_api_key or os.environ.get("LLM_API_KEY") or os.environ.get("ANTHROPIC_API_KEY")
-    api_base = args.llm_api_base or os.environ.get("LLM_API_BASE")
-
     prompt = _build_coordinator_prompt(master_report, manifest, available, exhausted)
     _log(f"coordinator: calling {model} ({len(available)} specialist(s) available)")
-
     try:
-        if api_base:
-            raw = _llm_openai_compat(model, prompt, api_base, api_key or "placeholder")
-        elif model.startswith("claude-"):
-            if not api_key:
-                raise EngageError(
-                    "coordinator: set LLM_API_KEY or ANTHROPIC_API_KEY for direct Anthropic calls, "
-                    "or set --llm-api-base to route through a proxy"
-                )
-            raw = _llm_anthropic(model, prompt, api_key)
-        else:
-            raise EngageError(
-                f"coordinator: set --llm-api-base for non-Claude model {model!r}"
-            )
+        raw = _coordinator_llm_raw(prompt, args)
     except EngageError:
         raise
     except Exception as exc:
@@ -1548,6 +2300,57 @@ def _coordinator_call(
         return "done"
     _log(f"coordinator chose: {key}")
     return key
+
+
+def _coordinator_batch_call(
+    master_report: str,
+    manifest: dict,
+    available: list[str],
+    exhausted: list[str],
+    args: argparse.Namespace,
+    limit: int,
+) -> list[str]:
+    """Ask the coordinator for up to ``limit`` non-conflicting specialists.
+
+    Returns the batch as a list of specialist keys (possibly shorter than
+    ``limit``), or ["done"] when the coordinator says no further specialists
+    are warranted.
+    """
+    model = getattr(args, "coordinator_llm", None) or args.llm
+    prompt = _build_coordinator_prompt(
+        master_report, manifest, available, exhausted, batch_limit=limit
+    )
+    _log(
+        f"coordinator: calling {model} for up to {limit} parallel specialists "
+        f"({len(available)} available)"
+    )
+    try:
+        raw = _coordinator_llm_raw(prompt, args)
+    except EngageError:
+        raise
+    except Exception as exc:
+        _log(f"coordinator LLM call failed: {exc} — treating as 'done'")
+        return ["done"]
+
+    import re as _re
+    clean = _re.sub(r'\u003cthink.*?\u003c/think>', '', raw, flags=_re.DOTALL).strip()
+    keys: list[str] = []
+    for line in clean.splitlines():
+        tok = line.strip().lstrip("-* ").lower()
+        tok = tok.split()[0].strip(".,;\"'") if tok else ""
+        if not tok:
+            continue
+        if tok in ("done", "none"):
+            break
+        if tok in available and tok not in keys:
+            keys.append(tok)
+        if len(keys) >= limit:
+            break
+    if not keys:
+        _log(f"coordinator returned no usable specialist (raw: {str(raw)[:80]!r}) — treating as 'done'")
+        return ["done"]
+    _log(f"coordinator chose batch: {keys}")
+    return keys
 
 
 def run_orchestrate(args: argparse.Namespace) -> int:
@@ -1583,10 +2386,30 @@ def run_orchestrate(args: argparse.Namespace) -> int:
 
     engagement_dir.mkdir(parents=True, exist_ok=True)
     state = _load_chain_state(engagement_dir)
+    # Parallel chains share one process and one state file; serialize saves so
+    # two threads can't interleave writes or drop each other's keys.
+    with _CHAIN_STATE_LOCK:
+        state["exhausted"] = list(state.get("exhausted") or [])
+        state.setdefault("current", None)
+        state["rounds_by_specialist"] = dict(state.get("rounds_by_specialist") or {})
+        chains = state.get("run_chains")
+        if not isinstance(chains, dict):
+            chains = {}
+        state["run_chains"] = chains
+        for k, v in list(chains.items()):
+            if not isinstance(v, dict):
+                chains[k] = {}
+        state.setdefault("started_at", now_iso())
+
+    # Parallel specialist batches (§8.5): opt-in, capped at 3. Each specialist
+    # in a batch gets its own container (session-key suffix) and its own
+    # namespaced live workspace, so they don't fight over the bind mount.
+    parallel = max(1, min(3, int(getattr(args, "parallel", 1) or 1)))
 
     # Resume: if a specialist was interrupted mid-chain, re-offer it
-    if state.get("current") and state["current"] not in state["exhausted"]:
-        _log(f"resuming interrupted specialist: {state['current']}")
+    current = state.get("current")
+    if current and current not in state["exhausted"]:
+        _log(f"resuming interrupted specialist: {current}")
 
     _log(
         f"orchestrate start — dir={engagement_dir.name}  mode={args.mode}  "
@@ -1615,61 +2438,102 @@ def run_orchestrate(args: argparse.Namespace) -> int:
                 if start_with not in manifest:
                     print(f"engage: unknown specialist {start_with!r}", file=sys.stderr)
                     return 2
-                next_sp = start_with
-                _log(f"using --start-with: {next_sp}")
+                batch = [start_with]
+                _log(f"using --start-with: {batch[0]}")
             else:
                 master_path = engagement_dir / "master-report.md"
                 master_report = master_path.read_text(encoding="utf-8") if master_path.is_file() else "(no findings yet)"
                 try:
-                    next_sp = _coordinator_call(master_report, manifest, available, state["exhausted"], args)
+                    if parallel > 1:
+                        batch = _coordinator_batch_call(
+                            master_report, manifest, available, state["exhausted"],
+                            args, limit=parallel,
+                        )
+                    else:
+                        next_sp = _coordinator_call(master_report, manifest, available, state["exhausted"], args)
+                        batch = ["done"] if next_sp in ("done", "none", "") else [next_sp]
                 except EngageError as exc:
                     _log(f"coordinator error: {exc} — aborting")
                     _notify("Engage — orchestration aborted", str(exc), notify)
                     return 1
 
-            if next_sp in ("done", "none", ""):
+            # Defensive: the coordinator may offer exhausted or unknown keys;
+            # keep only specialists that are actually still available.
+            batch = [s for s in batch if s in available]
+            if not batch:
                 msg = f"coordinator: no further specialists warranted  dir={engagement_dir.name}"
                 _log(msg)
                 _notify("Engage — orchestration complete", msg, notify)
                 return 0
 
-            _log(f"=== Specialist: {next_sp} ({manifest[next_sp]['description']}) ===")
-            state["current"] = next_sp
+            for sp in batch:
+                _log(f"=== Specialist: {sp} ({manifest[sp]['description']}) ===")
+            state["current"] = batch if parallel > 1 else batch[0]
             _save_chain_state(engagement_dir, state)
 
-            temp_pack = _make_specialist_pack(specialist_pack, next_sp, manifest[next_sp], tmp)
+            # Run the batch: each specialist gets its own chain. With
+            # --parallel > 1 the chains run concurrently, each with its own
+            # container and live workspace; with 1 this is the classic
+            # sequential flow (same session key / live dir as before).
+            threads: dict[str, threading.Thread] = {}
+            results: dict[str, int] = {}
+            errors: dict[str, str] = {}
+            for sp in batch:
+                temp_pack = _make_specialist_pack(specialist_pack, sp, manifest[sp], tmp)
 
-            # Build args namespace for the inner run_chain call
-            chain_ns = argparse.Namespace(**vars(args))
-            chain_ns.specialist_pack = temp_pack
-            # Resolve the layered image for this specialist (containers/variants/*).
-            chain_ns.sandbox_image = _resolve_specialist_image(
-                next_sp, manifest[next_sp], chain_ns.sandbox_image
-            )
-            chain_ns.no_notify = True   # outer loop handles notifications
-            chain_ns.rounds = args.rounds_per_specialist or 999
-            chain_ns.skip_model_preflight = (
-                specialists_run_this_invocation > 0 or len(state["exhausted"]) > 0
-            )
-            specialists_run_this_invocation += 1
+                # Build args namespace for the inner run_chain call
+                chain_ns = argparse.Namespace(**vars(args))
+                chain_ns.specialist_pack = temp_pack
+                # Resolve the layered image for this specialist (containers/variants/*).
+                chain_ns.sandbox_image = _resolve_specialist_image(
+                    sp, manifest[sp], chain_ns.sandbox_image
+                )
+                chain_ns.no_notify = True   # outer loop handles notifications
+                chain_ns.rounds = args.rounds_per_specialist or 999
+                chain_ns.skip_model_preflight = (
+                    specialists_run_this_invocation > 0 or len(state["exhausted"]) > 0
+                )
+                chain_ns.chain_state_key = sp
+                if parallel > 1:
+                    chain_ns.session_key_suffix = sp
+                    chain_ns.stage_namespace = f"live/{sp}"
 
-            try:
-                rc = run_chain(chain_ns)
-            except Exception as exc:
-                _log(f"specialist {next_sp} chain ERROR: {exc}")
-                _notify("Engage — orchestration aborted", f"Specialist {next_sp} error: {exc}", notify)
+                def _worker(s=sp, ns=chain_ns, _results=results, _errors=errors):
+                    try:
+                        _results[s] = run_chain(ns)
+                    except Exception as exc:
+                        _errors[s] = str(exc)
+                        _results[s] = 1
+
+                threads[sp] = threading.Thread(target=_worker, daemon=True)
+                specialists_run_this_invocation += 1
+            for t in threads.values():
+                t.start()
+            for t in threads.values():
+                t.join()
+
+            failed = [sp for sp in batch if results.get(sp, 1) != 0]
+            with _CHAIN_STATE_LOCK:
+                for sp in batch:
+                    if sp not in failed:
+                        state["exhausted"].append(sp)
+                        state["rounds_by_specialist"][sp] = _next_run_number(engagement_dir) - 1
+                state["current"] = failed if failed else None
+                _save_chain_state(engagement_dir, state)
+
+            if failed:
+                parts = []
+                for sp in failed:
+                    err = errors.get(sp) or f"rc={results[sp]}"
+                    parts.append(f"{sp}: {err}")
+                detail = "; ".join(parts)
+                _log(f"specialist chain(s) failed — {detail} — aborting")
+                _notify("Engage — orchestration aborted", detail, notify)
                 return 1
-
-            if rc != 0:
-                _log(f"specialist {next_sp} chain returned rc={rc} — aborting")
-                _notify("Engage — orchestration aborted", f"Specialist {next_sp} failed (rc={rc})", notify)
-                return rc
-
-            state["exhausted"].append(next_sp)
-            state["rounds_by_specialist"][next_sp] = _next_run_number(engagement_dir) - 1
-            state["current"] = None
-            _save_chain_state(engagement_dir, state)
-            _log(f"specialist {next_sp} exhausted — {len(available) - 1} remaining")
+            _log(
+                f"{' + '.join(batch)} exhausted — "
+                f"{len(available) - len(batch)} remaining"
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -1722,6 +2586,16 @@ def _add_run_args(p: argparse.ArgumentParser) -> None:
         default=2,
         metavar="N",
         help="stop early after N consecutive explore runs with no new findings (default: 2)",
+    )
+    p.add_argument(
+        "--resume",
+        action="store_true",
+        help=(
+            "resume this engagement's chain from the last completed round instead of "
+            "starting over: restores the dry-run streak and round count, and retries "
+            "a pending audit when the previous run's explore completed but its audit "
+            "did not. Without this, a failed chain restarts at round 1."
+        ),
     )
     p.add_argument(
         "--no-notify",
@@ -1903,6 +2777,18 @@ def _add_orchestrate_args(p: argparse.ArgumentParser) -> None:
         default=None,
         metavar="N",
         help="hard cap on rounds per specialist (default: unlimited — actual termination is --stop-on-dry-runs)",
+    )
+    orch.add_argument(
+        "--parallel",
+        type=int,
+        default=1,
+        metavar="N",
+        help=(
+            "run up to N non-conflicting specialists in parallel per batch (1-3, opt-in; "
+            "default 1). Each specialist in a batch gets its own container and live "
+            "workspace; keep it low — shared targets can contend on test accounts, "
+            "rate limits, and state-changing requests."
+        ),
     )
     orch.add_argument(
         "--start-with",

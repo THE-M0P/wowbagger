@@ -130,6 +130,62 @@ def _load_chain_state(engagement_dir: Path) -> dict[str, Any]:
     return {}
 
 
+# Phase markers from the run's strix.log, in the order they are expected to
+# appear. Timestamps on these lines are local wall clock; only deltas between
+# markers are shown, so the timezone is irrelevant.
+_PHASE_MARKERS: list[tuple[str, str]] = [
+    ("sandbox create", r"Creating sandbox container:"),
+    ("sandbox up", r"Sandbox container created:"),
+    ("adopted", r"Adopted existing sandbox container"),
+    ("caido bootstrap", r"Bootstrapping Caido client"),
+    ("caido ready", r"Caido project selected:"),
+    ("first turn", r"Starting turn 1,"),
+]
+
+_LOG_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+)")
+
+
+def _extract_phase_timing(run_dir: Path) -> list[tuple[str, float]]:
+    """Extract per-run phase timings from strix.log as (label, seconds since first marker).
+
+    This is what makes the dead time visible (§8.5): how long the container
+    took to come up, how long Caido bootstrap ran, and when the first LLM
+    turn actually started. Returns an empty list when the log is absent or
+    carries fewer than two recognizable markers.
+    """
+    candidates = sorted(
+        (p for p in run_dir.glob("strix_runs/*/strix.log") if p.is_file()),
+        key=lambda p: p.stat().st_mtime,
+    )
+    if not candidates:
+        return []
+    try:
+        text = candidates[-1].read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    hits: list[tuple[str, datetime]] = []
+    for line in text.splitlines():
+        m = _LOG_TS_RE.match(line)
+        if not m:
+            continue
+        try:
+            ts = datetime.fromisoformat(m.group(1))
+        except ValueError:
+            continue
+        for label, pattern in _PHASE_MARKERS:
+            if re.search(pattern, line):
+                hits.append((label, ts))
+                break
+    if len(hits) < 2:
+        return []
+    t0 = hits[0][1]
+    seen: dict[str, float] = {}
+    for label, ts in hits:
+        if label not in seen:
+            seen[label] = (ts - t0).total_seconds()
+    return list(seen.items())
+
+
 def collect_state(engagement_dir: Path) -> dict[str, Any]:
     state: dict[str, Any] = {
         "engagement_dir": engagement_dir,
@@ -147,6 +203,7 @@ def collect_state(engagement_dir: Path) -> dict[str, Any]:
         "current_phase": None,
         "specialist_round": None,
         "status": "idle",
+        "phase_timing": [],
     }
 
     chain_state = _load_chain_state(engagement_dir)
@@ -174,6 +231,7 @@ def collect_state(engagement_dir: Path) -> dict[str, Any]:
     current_audit = audit_files[-1]
     run_dir = current_audit.parent.parent.parent
     state["current_run"] = str(run_dir.name)
+    state["phase_timing"] = _extract_phase_timing(run_dir)
 
     profile_files = list(run_dir.glob("*-profile.md"))
     if profile_files:
@@ -382,8 +440,10 @@ def _render_status(state: dict[str, Any]) -> Any:
             coord.append("✓ ", style="bold green")
             coord.append(f"{_truncate(sp, 22):<22} {r}r\n")
         if current:
-            coord.append("→ ", style="bold yellow")
-            coord.append(_truncate(current, 22), style="bold white")
+            names = current if isinstance(current, list) else [current]
+            for i, sp in enumerate(names):
+                coord.append("→ " if i == 0 else "  ", style="bold yellow")
+                coord.append(_truncate(sp, 22), style="bold white")
             phase = state.get("current_phase", "")
             rnd = state.get("specialist_round")
             if rnd and phase:
@@ -417,6 +477,21 @@ def _render_status(state: dict[str, Any]) -> Any:
         mid.append("   ◌ ", style="dim")
         mid.append(f"Leads {lead}", style="bold white")
 
+    # Phase-timing panel (§8.5): makes the per-run dead time visible —
+    # container up, Caido ready, first turn — so the overhead is tunable.
+    phase_line = None
+    phases = state.get("phase_timing") or []
+    if phases:
+        phase_line = Text()
+        phase_line.append("⏱ ", style="dim")
+        parts = [f"{label} {off:.1f}s" for label, off in phases]
+        phase_line.append(" · ".join(parts), style="dim")
+        dead = phases[-1][1]
+        if dead >= 2:
+            phase_line.append(f"  (dead {dead:.0f}s before first turn)", style="bold yellow")
+
+    if phase_line is not None:
+        return Group(status, phase_line, Rule(style="bright_black"), mid)
     return Group(status, Rule(style="bright_black"), mid)
 
 

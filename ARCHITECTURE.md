@@ -439,8 +439,7 @@ wowbagger/
 ## 8. Improvement opportunities
 
 *Audit of 2026-11-19, focused on two pain points: (a) the long dead time between
-steps, and (b) the ~1-hour image build. Status updated as items land: §8.2–§8.3
-are implemented; §8.4–§8.5 remain proposed.*
+steps, and (b) the ~1-hour image build. All of §8.2–§8.5 are now implemented.*
 
 #### 8.1 Where the time actually goes between steps
 
@@ -661,29 +660,38 @@ run; revisit if variant pull/management overhead ever bites.
 
 Recommendation: **A, with B's hygiene applied to every layer regardless.**
 
-### 8.5 Other pipeline improvements
+### 8.5 Other pipeline improvements — ✅ implemented
 
-- **Parallelize independent specialists** in `orchestrate` (`--parallel N`, opt-in,
-  default 1): the coordinator picks a batch of non-conflicting specialists, each gets
-  its own container. Watch for shared-target contention (test accounts, rate limits,
-  state-changing requests) — keep it opt-in at 2–3.
-- **Speculative pre-warm:** while the current round's audit is finishing, start the
-  next round's container early. With §8.3 this becomes "pre-adopt/reset ahead of
-  time" and hides most of the remaining dead time.
-- **Persist Caido request logs across runs** (export to the engagement dir at
-  teardown) — §8.3's project reuse already hands the *live* history to later runs;
-  an exported log gives it to humans and to runs on other machines.
-- **`engage run --resume`:** today a failed round aborts the whole chain with no way
-  to continue; orchestrate has `chain-state.json` resume but plain `run` doesn't.
-  Record per-round state and let a failed/interrupted chain pick up from the last
-  completed round. (§8.3's abort-keeps-container behavior already makes a manual
-  retry cheap: the next `engage run` adopts the abandoned container.)
-- **Surface the overhead in `engage watch`:** add a phase-timing panel (container up,
-  Caido ready, preflight done, first turn) per run. Making the dead time visible is
-  what makes all of the above tunable.
-- **Smoke-test loops** (§1.4) inherit every benefit from §8.3 — continuation loops
-  now adopt loop 1's container instead of paying the full cold start again.
-- **BountyBench adapter** (`evals/src/wowbagger_evals/bountybench.py`) flows through
-  the same `strix` invocation, so all of the above apply to benchmark runs too;
-  benchmark variance from per-run cold starts is a real measurement artifact worth
-  removing.
+All items below landed with §8.3/§8.4 (see `evals/tests/test_pipeline_improvements.py`):
+
+- **Parallel specialists** (`engage orchestrate --parallel N`, opt-in, clamped
+  1–3): the coordinator picks a batch of non-conflicting specialists; each chain
+  runs in its own thread with a session-key suffix (own container) and a
+  namespaced live workspace (`live/<specialist>/engagement`). Run numbers are
+  reserved under a lock so chains can't collide; `chain-state.json` writes are
+  lock-protected and merged on disk so parallel chains don't drop each other's
+  state. Coordinator output is filtered against still-available specialists.
+- **Speculative pre-warm:** a daemon thread waits for the current round's
+  manifest to reach a terminal status, then wipes/re-stages the live workspace
+  for the next round and drops a `.staged-ahead` marker; the next run consumes
+  the marker instead of staging inline. Best-effort — any failure falls back to
+  inline staging.
+- **Caido log export:** at teardown the in-container Caido request history is
+  pulled via its GraphQL endpoint and written to `<engagement>/caido/
+  <ts>-<name>.har`. Best-effort; `STRIX_CAIDO_EXPORT=0` disables it.
+- **`engage run --resume`:** per-chain progress is recorded under `run_chains`
+  in `chain-state.json` (namespaced per specialist; `default` for plain runs).
+  A resume retries the last completed explore's missing/failed audit when one
+  exists (a later failed explore doesn't shadow it), otherwise continues from
+  the recorded round count — run numbers never regress below the recorded
+  `completed_rounds`, even if the run dirs were cleaned up.
+- **Phase timing in `engage watch`:** a `⏱` line per run shows container-up /
+  Caido-ready / preflight / first-turn durations parsed from `strix.log`
+  markers, making the dead time visible and tunable.
+- **Smoke-test loops** (§1.4) inherit the persistent-sandbox benefits —
+  continuation loops adopt loop 1's container instead of paying a full cold
+  start.
+- **BountyBench adapter** (`evals/src/wowbagger_evals/bountybench.py`) sets
+  `STRIX_SESSION_KEY` + `STRIX_CAIDO_REUSE_PROJECT=1` on benchmark runs and
+  tears the sandbox down after the audit, removing per-run cold-start variance
+  from measurements.
