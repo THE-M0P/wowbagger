@@ -65,8 +65,7 @@ def _write_fake_go(bin_dir: Path, log: Path, extra_body: str) -> None:
         '  printf "arg %s\\n" "$a" >> "' + str(log) + '"\n'
         "done\n"
         'printf "cwd %s\\n" "$(pwd)" >> "' + str(log) + '"\n'
-        'printf "cgo %s\\n" "$CGO_ENABLED" >> "' + str(log) + '"\n'
-        + extra_body
+        'printf "cgo %s\\n" "$CGO_ENABLED" >> "' + str(log) + '"\n' + extra_body
     )
     go.write_text("#!/bin/sh\n" + body)
     go.chmod(go.stat().st_mode | stat.S_IEXEC)
