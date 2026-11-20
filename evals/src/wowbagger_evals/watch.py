@@ -10,9 +10,10 @@ Scroll: trackpad / arrow keys / Page Up-Down.  f = follow tail.  q = quit.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,6 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.widgets import Footer, RichLog, Static
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -54,10 +54,8 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
             for line in f:
                 line = line.strip()
                 if line:
-                    try:
+                    with contextlib.suppress(json.JSONDecodeError):
                         events.append(json.loads(line))
-                    except json.JSONDecodeError:
-                        pass
     except OSError:
         pass
     return events
@@ -213,7 +211,7 @@ def collect_state(engagement_dir: Path) -> dict[str, Any]:
     if started_at_str:
         try:
             start = datetime.fromisoformat(started_at_str.replace("Z", "+00:00"))
-            state["elapsed"] = int((datetime.now(timezone.utc) - start).total_seconds())
+            state["elapsed"] = int((datetime.now(UTC) - start).total_seconds())
         except ValueError:
             pass
 
@@ -270,7 +268,7 @@ def collect_state(engagement_dir: Path) -> dict[str, Any]:
             if ts:
                 try:
                     start = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-                    state["elapsed"] = int((datetime.now(timezone.utc) - start).total_seconds())
+                    state["elapsed"] = int((datetime.now(UTC) - start).total_seconds())
                 except ValueError:
                     pass
 
@@ -376,6 +374,12 @@ def _append_output(text: Text, out: str, max_lines: int = 8) -> None:
 # Rich renderables
 # ---------------------------------------------------------------------------
 
+def _names_label(current: Any) -> str:
+    """Render a coordinator 'current' value (name or parallel batch) as one label."""
+    names = current if isinstance(current, list) else [current]
+    return " ".join(str(n) for n in names)
+
+
 def _render_status(state: dict[str, Any]) -> Any:
     chain_state    = state.get("chain_state", {})
     exhausted      = chain_state.get("exhausted", [])
@@ -397,7 +401,7 @@ def _render_status(state: dict[str, Any]) -> Any:
         status.append(f"Specialist {sp_count}", style="dim")
         if current:
             status.append(": ")
-            status.append(current, style="bold cyan")
+            status.append(_names_label(current), style="bold cyan")
     else:
         status.append("Run  ", style="dim")
         if active_profile:
@@ -441,9 +445,9 @@ def _render_status(state: dict[str, Any]) -> Any:
             coord.append(f"{_truncate(sp, 22):<22} {r}r\n")
         if current:
             names = current if isinstance(current, list) else [current]
-            for i, sp in enumerate(names):
+            for i, name in enumerate(names):
                 coord.append("→ " if i == 0 else "  ", style="bold yellow")
-                coord.append(_truncate(sp, 22), style="bold white")
+                coord.append(_truncate(name, 22), style="bold white")
             phase = state.get("current_phase", "")
             rnd = state.get("specialist_round")
             if rnd and phase:
@@ -515,7 +519,7 @@ def _render_tool_call(tc: dict[str, Any]) -> Text:
     if tool == "think":
         out = ""
     elif tool in ("create_todo", "update_todo", "complete_todo"):
-        try:
+        with contextlib.suppress(Exception):
             data = json.loads(out)
             todos = data.get("created") or data.get("updated") or []
             if todos:
@@ -524,8 +528,6 @@ def _render_tool_call(tc: dict[str, Any]) -> Text:
                 out = f"{first}{extra}"
             else:
                 out = ""
-        except Exception:
-            pass
     elif out:
         out = _clean_tool_output(out)
 

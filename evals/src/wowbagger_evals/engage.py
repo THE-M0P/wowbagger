@@ -1986,13 +1986,23 @@ def _docker_image_exists(image: str) -> bool:
 
 
 def _variant_image_ref(base_image: str, variant: str) -> str:
-    """Derive a variant image ref from the configured base image ref."""
-    name = base_image.rsplit("/", 1)[-1].split(":")[0].split("@")[0]
+    """Derive a variant image ref from the configured base image ref.
+
+    The tag/digest is dropped: variants are published as untagged
+    ``wowbagger-<variant>`` refs alongside the base.
+    """
+    if "@" in base_image:
+        prefix = base_image.partition("@")[0]
+    elif ":" in base_image.rsplit("/", 1)[-1]:
+        prefix = base_image.rsplit(":", 1)[0]
+    else:
+        prefix = base_image
+    name = prefix.rsplit("/", 1)[-1]
     if not name.startswith("wowbagger"):
         # A custom image — don't assume our naming scheme.
         return base_image
-    prefix = base_image[: len(base_image) - len(name)]
-    return f"{prefix}wowbagger-{variant}"
+    stem = prefix[: len(prefix) - len(name)]
+    return f"{stem}wowbagger-{variant}"
 
 
 def _resolve_specialist_image(
@@ -2063,6 +2073,10 @@ def _save_chain_state(engagement_dir: Path, state: dict[str, Any]) -> None:
                     a, b = existing.get(key), state.get(key)
                     if isinstance(a, dict) and isinstance(b, dict):
                         merged[key] = {**a, **b}
+                    elif isinstance(a, list) and isinstance(b, list):
+                        # Union of exhausted-specialist lists: nothing is ever
+                        # un-exhausted, so order-preserving dedupe is safe.
+                        merged[key] = list(dict.fromkeys(a + b))
                 state = merged
         except (OSError, json.JSONDecodeError):
             pass  # unreadable prior state — our write wins
@@ -2271,6 +2285,17 @@ def _llm_openai_compat(model: str, prompt: str, api_base: str, api_key: str) -> 
     return data["choices"][0]["message"]["content"]
 
 
+# Reasoning models wrap their scratchpad in a think block before the answer:
+# Qwen3 emits “think” … /think” (curly quotes) while others emit <think>…</think>.
+# Strip either flavor before parsing the specialist key — otherwise the first
+# token is the tag itself, never a valid name, and the choice silently collapses
+# to 'done'.
+_THINK_BLOCK_RE = re.compile(
+    r'[\u201c\u003c]think[\u201d\u003e]?.*?[\u201c\u003c]/think[\u201d\u003e]',
+    re.DOTALL,
+)
+
+
 def _coordinator_call(
     master_report: str,
     manifest: dict,
@@ -2289,11 +2314,8 @@ def _coordinator_call(
         _log(f"coordinator LLM call failed: {exc} — treating as 'done'")
         return "done"
 
-    # Strip <think>...</think> blocks emitted by reasoning models (e.g. Qwen3)
-    # before extracting the specialist key — otherwise the first token is "<think>"
-    # which is never a valid specialist name and silently collapses to "done".
-    import re as _re
-    clean = _re.sub(r'<think>.*?</think>', '', raw, flags=_re.DOTALL).strip()
+    # Strip think blocks emitted by reasoning models (see _THINK_BLOCK_RE).
+    clean = _THINK_BLOCK_RE.sub('', raw).strip()
     key = clean.lower().split()[0].strip(".,;\"'") if clean else "done"
     if key not in available and key != "done":
         _log(f"coordinator returned unknown key {key!r} (raw: {str(raw)[:80]!r}) — treating as 'done'")
@@ -2332,8 +2354,7 @@ def _coordinator_batch_call(
         _log(f"coordinator LLM call failed: {exc} — treating as 'done'")
         return ["done"]
 
-    import re as _re
-    clean = _re.sub(r'\u003cthink.*?\u003c/think>', '', raw, flags=_re.DOTALL).strip()
+    clean = _THINK_BLOCK_RE.sub('', raw).strip()
     keys: list[str] = []
     for line in clean.splitlines():
         tok = line.strip().lstrip("-* ").lower()
@@ -2870,10 +2891,18 @@ def _default_registry() -> str:
             check=False,
         )
         url = out.stdout.strip()
-        if "/" in url:
-            owner = url.rsplit("/", 1)[-1].split(":")[0].removesuffix(".git")
-            if owner:
-                return f"ghcr.io/{owner}"
+        if url.startswith("git@"):
+            # git@host:owner/repo.git
+            owner = url.split(":", 1)[-1].rsplit("/", 1)[0]
+        elif "/" in url:
+            # https://host/owner/repo(.git)
+            parts = [p for p in url.split("/") if p]
+            owner = parts[-2] if len(parts) >= 2 else ""
+        else:
+            owner = ""
+        owner = owner.removesuffix(".git")
+        if owner:
+            return f"ghcr.io/{owner}"
     except OSError:
         pass
     return "ghcr.io/THE-M0P"
