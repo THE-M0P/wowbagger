@@ -519,15 +519,18 @@ def _render_tool_call(tc: dict[str, Any]) -> Text:
     if tool == "think":
         out = ""
     elif tool in ("create_todo", "update_todo", "complete_todo"):
-        with contextlib.suppress(Exception):
+        # The tool emits JSON; anything unparseable just renders empty.
+        try:
             data = json.loads(out)
-            todos = data.get("created") or data.get("updated") or []
-            if todos:
-                first = todos[0].get("title", "")
-                extra = f" (+{len(todos) - 1} more)" if len(todos) > 1 else ""
-                out = f"{first}{extra}"
-            else:
-                out = ""
+        except (ValueError, TypeError):
+            data = None
+        todos = (data.get("created") or data.get("updated") or []) if isinstance(data, dict) else []
+        if todos:
+            first = todos[0].get("title", "") if isinstance(todos[0], dict) else str(todos[0])
+            extra = f" (+{len(todos) - 1} more)" if len(todos) > 1 else ""
+            out = f"{first}{extra}"
+        else:
+            out = ""
     elif out:
         out = _clean_tool_output(out)
 

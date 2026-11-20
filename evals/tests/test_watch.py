@@ -421,6 +421,25 @@ def test_render_tool_call_todo_summarizes() -> None:
     assert "first task (+1 more)" in text
 
 
+def test_render_tool_call_todo_unparseable_output_renders_empty() -> None:
+    for output in ("not json at all", "[1, 2, 3]", "null"):
+        tc = {"turn": 4, "tool": "update_todo", "input": "", "output": output, "duration_ms": None}
+        text = watch._render_tool_call(tc).plain
+        assert "Traceback" not in text
+
+
+def test_render_tool_call_todo_non_dict_entries() -> None:
+    tc = {
+        "turn": 4,
+        "tool": "complete_todo",
+        "input": "",
+        "output": json.dumps({"updated": ["plain string task"]}),
+        "duration_ms": None,
+    }
+    text = watch._render_tool_call(tc).plain
+    assert "plain string task" in text
+
+
 def test_render_tool_call_generic_output_cleaned() -> None:
     tc = {
         "turn": 5,

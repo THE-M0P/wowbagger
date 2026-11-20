@@ -11,7 +11,7 @@ import pytest
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_wheel_build_requires_go(tmp_path: Path) -> None:
+def test_wheel_build_without_go_warns_and_succeeds(tmp_path: Path) -> None:
     uv = shutil.which("uv")
     if uv is None:
         pytest.skip("uv is required for the packaging smoke test")
@@ -27,5 +27,9 @@ def test_wheel_build_requires_go(tmp_path: Path) -> None:
         text=True,
     )
 
-    assert result.returncode != 0
-    assert "Go 1.24 or newer is required" in result.stdout + result.stderr
+    # The sidecar hook warns and falls back to a pure-Python wheel when go
+    # is missing; the build itself must still succeed.
+    assert result.returncode == 0
+    assert "go not found" in result.stdout + result.stderr
+    wheels = list((tmp_path / "dist").glob("*.whl"))
+    assert len(wheels) == 1
