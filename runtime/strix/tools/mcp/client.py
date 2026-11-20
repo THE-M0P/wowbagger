@@ -13,9 +13,11 @@ and skipped, so one bad connection never fails the run.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
+import os
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from agents.exceptions import ModelBehaviorError
@@ -172,7 +174,12 @@ def _install_result_transform(
     """
 
     async def _invoke(_ctx: Any, input_json: str) -> Any:
-        parsed: Any = json.loads(input_json) if input_json else {}
+        try:
+            parsed: Any = json.loads(input_json) if input_json else {}
+        except json.JSONDecodeError as exc:
+            raise ModelBehaviorError(
+                f"Invalid JSON input for tool {namespaced_name}: {exc}"
+            ) from exc
         if not isinstance(parsed, dict):
             raise ModelBehaviorError(
                 f"Invalid JSON input for tool {namespaced_name}: expected a JSON object"
@@ -257,7 +264,12 @@ def _install_error_status_capture(
     """
 
     async def _invoke(_ctx: Any, input_json: str) -> Any:
-        parsed: Any = json.loads(input_json) if input_json else {}
+        try:
+            parsed: Any = json.loads(input_json) if input_json else {}
+        except json.JSONDecodeError as exc:
+            raise ModelBehaviorError(
+                f"Invalid JSON input for tool {namespaced_name}: {exc}"
+            ) from exc
         if not isinstance(parsed, dict):
             raise ModelBehaviorError(
                 f"Invalid JSON input for tool {namespaced_name}: expected a JSON object"
@@ -295,16 +307,90 @@ async def _register_server_tools(
     return tools
 
 
+def _mcp_connect_timeout() -> float | None:
+    """Per-server MCP connect timeout in seconds.
+
+    ``STRIX_MCP_CONNECT_TIMEOUT`` overrides; the default bounds how long one
+    dead or unresponsive server can stall run start. A value of 0 disables
+    the bound.
+    """
+    raw = os.environ.get("STRIX_MCP_CONNECT_TIMEOUT", "").strip()
+    if not raw:
+        return 10.0
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning("Invalid STRIX_MCP_CONNECT_TIMEOUT %r; using 10s", raw)
+        return 10.0
+    return None if value <= 0 else value
+
+
+async def _connect_one(
+    config: McpConnectionConfig,
+    result_transform: ResultTransform | None,
+) -> ConnectedMcpServer | None:
+    """Connect to one MCP server, bounded by the connect timeout.
+
+    Returns the connected server (tools registered) or ``None`` if the server
+    failed to connect, timed out, or could not register its tools. Every
+    failure path cleans the server up, so a bad connection never orphans a
+    subprocess or HTTP session.
+    """
+    server: MCPServer | None = None
+
+    async def _attempt() -> list[Tool]:
+        nonlocal server
+        server = _build_server(config)
+        await server.connect()  # type: ignore[no-untyped-call]
+        return await _register_server_tools(config, server, result_transform)
+
+    try:
+        timeout = _mcp_connect_timeout()
+        try:
+            if timeout is None:
+                tools = await _attempt()
+            else:
+                tools = await asyncio.wait_for(_attempt(), timeout=timeout)
+        except TimeoutError:
+            logger.warning("MCP connection %r timed out after %ss; skipping", config.name, timeout)
+            if server is not None:
+                with contextlib.suppress(Exception):
+                    await server.cleanup()  # type: ignore[no-untyped-call]
+            return None
+        except Exception:
+            logger.exception("Skipping MCP connection %r", config.name)
+            if server is not None:
+                with contextlib.suppress(Exception):
+                    await server.cleanup()  # type: ignore[no-untyped-call]
+            return None
+        logger.info("Connected MCP server %r (%d tools)", config.name, len(tools))
+        if server is None:
+            # _attempt assigns it before returning; treat a miss as a skip.
+            return None
+        return ConnectedMcpServer(
+            server=server, name=config.name, tool_count=len(tools), notes=config.notes
+        )
+    except BaseException:
+        # A cancellation (or other non-Exception failure) mid-connect must not
+        # orphan the MCP subprocess or HTTP session.
+        if server is not None:
+            with contextlib.suppress(Exception):
+                await server.cleanup()  # type: ignore[no-untyped-call]
+        raise
+
+
 async def connect_mcp_servers(
     configs: list[McpConnectionConfig],
     result_transform: ResultTransform | None = None,
 ) -> list[ConnectedMcpServer]:
     """Connect to each MCP server and register its tools.
 
-    When ``result_transform`` is given, every registered tool routes its result
-    through it before the result reaches the agent (see
-    :func:`_install_result_transform`). When it is ``None`` the tools behave
-    exactly as the SDK builds them.
+    Connections are attempted in parallel, each bounded by the connect
+    timeout (:func:`_mcp_connect_timeout`), so one dead server cannot stall
+    every run start. When ``result_transform`` is given, every registered
+    tool routes its result through it before the result reaches the agent
+    (see :func:`_install_result_transform`). When it is ``None`` the tools
+    behave exactly as the SDK builds them.
 
     Returns one :class:`ConnectedMcpServer` per server that connected, carrying
     the SDK server (so the caller can clean it up when the run ends) plus the
@@ -312,38 +398,28 @@ async def connect_mcp_servers(
     user a startup summary). Connections that fail are skipped rather than
     raised.
     """
+    if not configs:
+        return []
     connected: list[ConnectedMcpServer] = []
-    for config in configs:
-        server: MCPServer | None = None
-        try:
-            server = _build_server(config)
-            await server.connect()  # type: ignore[no-untyped-call]
-            tools = await _register_server_tools(config, server, result_transform)
-        except Exception:
-            logger.exception("Skipping MCP connection %r", config.name)
-            if server is not None:
-                with contextlib.suppress(Exception):
-                    await server.cleanup()  # type: ignore[no-untyped-call]
-            continue
-        except BaseException:
-            # A cancellation (or other non-Exception failure) mid-connect must not
-            # orphan MCP subprocesses or HTTP sessions. Clean up the server being
-            # connected and every server already connected, then re-raise so the
-            # caller still stops. The runner only receives the list on a clean
-            # return, so on an abnormal exit this function owns the cleanup.
-            if server is not None:
-                with contextlib.suppress(Exception):
-                    await server.cleanup()  # type: ignore[no-untyped-call]
-            for established in connected:
-                with contextlib.suppress(Exception):
-                    await established.server.cleanup()  # type: ignore[no-untyped-call]
-            raise
 
-        logger.info("Connected MCP server %r (%d tools)", config.name, len(tools))
-        connected.append(
-            ConnectedMcpServer(
-                server=server, name=config.name, tool_count=len(tools), notes=config.notes
-            )
-        )
+    async def _run_one(config: McpConnectionConfig) -> ConnectedMcpServer | None:
+        # _connect_one handles every Exception itself (skip); only non-Exception
+        # failures (e.g. cancellation) escape, so record completions here.
+        result = await _connect_one(config, result_transform)
+        if result is not None:
+            connected.append(result)
+        return result
 
-    return connected
+    try:
+        results = await asyncio.gather(*(_run_one(config) for config in configs))
+    except BaseException:
+        # A child failed with a non-Exception error, or the gather itself was
+        # cancelled (e.g. the run was interrupted): every in-flight child was
+        # cancelled with it and cleaned up its own server on the way out. Clean
+        # up every server that had already connected, then re-raise so the
+        # caller still stops.
+        for established in connected:
+            with contextlib.suppress(Exception):
+                await established.server.cleanup()  # type: ignore[no-untyped-call]
+        raise
+    return [result for result in results if result is not None]

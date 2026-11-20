@@ -26,6 +26,7 @@ from strix.interface.interactive import (
 )
 from strix.interface.scan_setup import (
     ModelConnectionError,
+    is_model_preflight_skip_requested,
     preflight_model_connection,
     prepare_run,
     telemetry_start,
@@ -132,6 +133,10 @@ async def warm_up_llm(show_model_warning: bool = True) -> None:
 
     console = Console()
     logger.info("Warming up LLM connection")
+
+    if is_model_preflight_skip_requested():
+        logger.info("LLM warm-up skipped (STRIX_SKIP_MODEL_PREFLIGHT)")
+        return
 
     raw_model = ""
     try:

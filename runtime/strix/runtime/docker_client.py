@@ -23,6 +23,7 @@ re-merging the parent body. Track upstream for an injection hook.
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import uuid
@@ -34,6 +35,7 @@ from agents.sandbox.manifest import Manifest
 from agents.sandbox.sandboxes.docker import (
     DockerSandboxClient,
     DockerSandboxSession,
+    DockerSandboxSessionState,
     _build_docker_volume_mounts,
     _docker_port_key,
     _manifest_requires_fuse,
@@ -45,7 +47,10 @@ from docker import errors as docker_errors  # type: ignore[import-untyped, unuse
 from docker.models.containers import Container  # type: ignore[import-untyped, unused-ignore]
 from docker.types import LogConfig  # type: ignore[import-untyped, unused-ignore]
 from docker.types import Mount as DockerSDKMount  # type: ignore[import-untyped, unused-ignore]
+from pydantic import ValidationError
 from requests.exceptions import RequestException
+
+from strix.core.paths import strix_home
 
 
 logger = logging.getLogger(__name__)
@@ -98,15 +103,21 @@ def _apply_resource_limits(create_kwargs: dict[str, Any]) -> None:
 
     cpus = os.environ.get("STRIX_SANDBOX_CPUS", "").strip()
     if cpus:
-        with contextlib.suppress(ValueError, OverflowError):
+        try:
             nano_cpus = int(float(cpus) * 1_000_000_000)
-            if 0 < nano_cpus <= 2**63 - 1:
-                create_kwargs["nano_cpus"] = nano_cpus
+        except (ValueError, OverflowError):
+            nano_cpus = 0
+        if 0 < nano_cpus <= 2**63 - 1:
+            create_kwargs["nano_cpus"] = nano_cpus
 
     pids_limit = os.environ.get("STRIX_SANDBOX_PIDS_LIMIT", "").strip()
     if pids_limit:
-        with contextlib.suppress(ValueError):
-            create_kwargs["pids_limit"] = int(pids_limit)
+        try:
+            parsed_pids = int(pids_limit)
+        except ValueError:
+            parsed_pids = 0
+        if parsed_pids > 0:
+            create_kwargs["pids_limit"] = parsed_pids
 
 
 def _apply_log_limits(create_kwargs: dict[str, Any]) -> None:
@@ -160,6 +171,64 @@ def _apply_run_labels(create_kwargs: dict[str, Any]) -> None:
     run_type = os.getenv("STRIX_RUN_TYPE")
     if run_type:
         labels["strix-run-type"] = run_type
+    session_key = os.getenv("STRIX_SESSION_KEY", "").strip()
+    if session_key:
+        labels["strix-session-key"] = session_key
+
+
+# ---------------------------------------------------------------------------
+# Persistent sandbox sessions (STRIX_SESSION_KEY)
+#
+# An orchestration runner (e.g. wowbagger's engage) sets STRIX_SESSION_KEY to a
+# stable value for every run of a chain. The session state (container id,
+# image, manifest, exposed ports) is persisted under STRIX_HOME so a later
+# process can ADOPT the still-running container instead of paying a fresh
+# create + entrypoint + Caido bootstrap: the SDK's resume() flow wraps the
+# existing container with preserved start state, so start() only re-probes the
+# workspace root and reapplies ephemeral manifest state.
+# ---------------------------------------------------------------------------
+
+_SANDBOX_SESSIONS_DIRNAME = "sandbox-sessions"
+
+
+def _sandbox_sessions_dir() -> Path:
+    return strix_home() / _SANDBOX_SESSIONS_DIRNAME
+
+
+def _persist_sandbox_state(session_key: str, state: DockerSandboxSessionState) -> None:
+    """Persist session state so a later process can adopt the container."""
+    try:
+        payload = state.model_dump(mode="json")
+    except (TypeError, ValueError):
+        logger.debug("Could not serialize sandbox session state", exc_info=True)
+        return
+    path = _sandbox_sessions_dir() / f"{session_key}.json"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        logger.warning("Could not persist sandbox session state to %s", path, exc_info=True)
+
+
+def _load_sandbox_state(session_key: str) -> DockerSandboxSessionState | None:
+    path = _sandbox_sessions_dir() / f"{session_key}.json"
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        return DockerSandboxSessionState.model_validate(json.loads(raw))
+    except (ValidationError, json.JSONDecodeError):
+        logger.debug("Stored sandbox session state invalid: %s", path, exc_info=True)
+        return None
+
+
+def _forget_sandbox_state(session_key: str) -> None:
+    """Drop the persisted state (used when the owning chain tears the container down)."""
+    with contextlib.suppress(OSError):
+        (_sandbox_sessions_dir() / f"{session_key}.json").unlink()
 
 
 class StrixDockerSandboxSession(DockerSandboxSession):
@@ -328,16 +397,107 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         )
         return container
 
+    def _adoption_blocker(
+        self,
+        state: DockerSandboxSessionState,
+        kwargs: dict[str, Any],
+    ) -> tuple[str | None, Container | None]:
+        """Decide whether a stored session can be adopted.
+
+        Returns ``(reason, None)`` when adoption is blocked (the reason is for
+        logging) or ``(None, container)`` when the stored container is usable.
+        """
+        options = kwargs.get("options")
+        requested_image = getattr(options, "image", None)
+        if requested_image and state.image != requested_image:
+            return f"image changed ({state.image} -> {requested_image})", None
+        requested_ports = tuple(getattr(options, "exposed_ports", ()) or ())
+        if requested_ports and not set(requested_ports) <= set(state.exposed_ports):
+            return "exposed ports changed", None
+        try:
+            container = self.docker_client.containers.get(state.container_id)
+        except (docker_errors.NotFound, RequestException):
+            return "stored container gone or docker daemon unreachable", None
+        if container.status != "running":
+            return f"stored container not running ({container.status})", None
+        requested_network = _sandbox_network()
+        if requested_network:
+            actual_network = (container.attrs.get("HostConfig", {}) or {}).get("NetworkMode", "")
+            if actual_network != requested_network:
+                return f"network changed ({actual_network} -> {requested_network})", None
+        return None, container
+
+    def _try_adopt_existing(
+        self,
+        session_key: str,
+        kwargs: dict[str, Any],
+    ) -> SandboxSession | None:
+        """Adopt a still-running container persisted under ``session_key``.
+
+        Mirrors the SDK's ``resume()`` flow: wrap the existing container in a
+        fresh session with preserved start state, so the caller's ``start()``
+        only re-probes the workspace root instead of recreating the container
+        (and re-running the image entrypoint / Caido bootstrap). Returns
+        ``None`` when no usable stored session exists, so the caller falls
+        through to a fresh create.
+        """
+        state = _load_sandbox_state(session_key)
+        if state is None:
+            return None
+        blocker, container = self._adoption_blocker(state, kwargs)
+        if blocker is not None:
+            logger.info("Session %s: %s; creating fresh container", session_key, blocker)
+            return None
+        if container is None:
+            return None
+
+        inner = DockerSandboxSession(
+            container=container, docker_client=self.docker_client, state=state
+        )
+        inner._resume_workspace_probe_pending = True
+        inner._set_start_state_preserved(workspace=True)
+        session = self._wrap_session(inner, instrumentation=self._instrumentation)
+        wrapped_inner = session._inner
+        requested_network = _sandbox_network()
+        if requested_network and isinstance(wrapped_inner, DockerSandboxSession):
+            wrapped_inner.__class__ = StrixDockerSandboxSession
+            cast("StrixDockerSandboxSession", wrapped_inner).sandbox_network = requested_network
+        logger.info(
+            "Adopted existing sandbox container %s for session %s",
+            getattr(container, "short_id", "?"),
+            session_key,
+        )
+        return session
+
     async def create(self, **kwargs: Any) -> SandboxSession:
+        session_key = os.environ.get("STRIX_SESSION_KEY", "").strip()
+        if session_key:
+            adopted = self._try_adopt_existing(session_key, kwargs)
+            if adopted is not None:
+                return adopted
         session = await super().create(**kwargs)
         network = _sandbox_network()
         inner = session._inner
         if network and isinstance(inner, DockerSandboxSession):
             inner.__class__ = StrixDockerSandboxSession
             cast("StrixDockerSandboxSession", inner).sandbox_network = network
+        if session_key and isinstance(inner, DockerSandboxSession):
+            _persist_sandbox_state(session_key, inner.state)
         return session
 
     async def delete(self, session: SandboxSession) -> SandboxSession:
+        session_key = os.environ.get("STRIX_SESSION_KEY", "").strip()
+        if session_key:
+            # Persistent sandbox: the container is intentionally left running so
+            # the next run of this session can adopt it. The orchestrator tears
+            # it down at chain end (or the TTL reaper collects it if the chain
+            # dies), so skip both the kill and the SDK's remove.
+            logger.info(
+                "Leaving sandbox container %s running for session %s",
+                getattr(getattr(session._inner, "state", None), "container_id", "?"),
+                session_key,
+            )
+            return session
         container_id = getattr(getattr(session._inner, "state", None), "container_id", None)
         if container_id:
             # Best-effort kill: NotFound/APIError cover a gone or unhappy

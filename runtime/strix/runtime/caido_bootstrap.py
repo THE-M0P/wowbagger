@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING
 
 
 if TYPE_CHECKING:
+    from typing import Any
+
     from agents.sandbox.session import BaseSandboxSession
     from caido_sdk_client import Client
 
@@ -147,6 +149,36 @@ async def _login_as_guest(
     raise RuntimeError(f"loginAsGuest failed after {attempts} attempts: {last_err}")
 
 
+async def _select_or_create_project(
+    client: Client,
+    *,
+    reuse: bool,
+) -> Any:
+    """Select an existing project when reusing a persistent sandbox, else create one.
+
+    A persistent sandbox keeps its Caido daemon (and request history) across
+    runs of a chain, so the next run should attach to the project the previous
+    run used instead of starting a blank project. Prefers a project named
+    ``sandbox`` (what this bootstrap creates); falls back to the most recently
+    created project of any name; creates one when none exists.
+    """
+    from caido_sdk_client.types import CreateProjectOptions
+
+    if reuse:
+        try:
+            existing = await client.project.list()
+        except Exception:
+            logger.warning("Could not list Caido projects; creating a fresh one", exc_info=True)
+            existing = []
+        named = [p for p in existing if p.name == "sandbox"]
+        candidates = named or existing
+        if candidates:
+            project = max(candidates, key=lambda p: p.created_at)
+            logger.info("Reusing existing Caido project %s (%s)", project.id, project.name)
+            return project
+    return await client.project.create(CreateProjectOptions(name="sandbox", temporary=True))
+
+
 async def bootstrap_caido(
     session: BaseSandboxSession,
     *,
@@ -158,7 +190,6 @@ async def bootstrap_caido(
     # only needed once a sandbox is actually being bootstrapped, so it is
     # imported here rather than at module scope.
     from caido_sdk_client import Client, TokenAuthOptions
-    from caido_sdk_client.types import CreateProjectOptions
 
     logger.info("Bootstrapping Caido client (host=%s, container=%s)", host_url, container_url)
 
@@ -170,9 +201,12 @@ async def bootstrap_caido(
         # teardown while the bootstrap is still in flight) would otherwise
         # leave the half-connected transport behind.
         await client.connect()
-        project = await client.project.create(
-            CreateProjectOptions(name="sandbox", temporary=True),
+        reuse = os.environ.get("STRIX_CAIDO_REUSE_PROJECT", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
         )
+        project = await _select_or_create_project(client, reuse=reuse)
         await client.project.select(project.id)
         inject_headers = _parse_inject_headers()
         if inject_headers:

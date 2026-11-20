@@ -26,6 +26,8 @@ See docs/runbooks/engage-pipeline-plan.md for full design.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import hashlib
 import json
 import os
 import re
@@ -34,30 +36,28 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from wowbagger_evals.config import AUDIT_TURNS as _AUDIT_TURNS_DEFAULT
+from wowbagger_evals.config import CONTEXT_WINDOW as _CONTEXT_WINDOW_DEFAULT
+from wowbagger_evals.config import DISABLE_STREAMING as _DISABLE_STREAMING_DEFAULT
+from wowbagger_evals.config import EXPLORE_TURNS as _EXPLORE_TURNS_DEFAULT
+from wowbagger_evals.config import LLM as _LLM_DEFAULT
+from wowbagger_evals.config import LLM_API_BASE as _LLM_API_BASE_DEFAULT
+from wowbagger_evals.config import LLM_API_KEY as _LLM_API_KEY_DEFAULT
+from wowbagger_evals.config import NUCLEI_TEMPLATES_DIR as _NUCLEI_TEMPLATES_DIR
+from wowbagger_evals.config import RUNS_DIR as _RUNS_DIR
+from wowbagger_evals.config import SANDBOX_IMAGE as _SANDBOX_IMAGE_DEFAULT
+from wowbagger_evals.config import SMOKE_SPECIALIST_PACK as _SMOKE_SPECIALIST_PACK
+from wowbagger_evals.config import SPECIALIST_PACK as _DEFAULT_SPECIALIST_PACK
+from wowbagger_evals.config import STRIX_BIN as _STRIX_DEFAULT
+from wowbagger_evals.config import STRIX_HOME as _STRIX_HOME
+from wowbagger_evals.config import TARGET_SPECIALIST_PACK as _TARGET_SPECIALIST_PACK
+from wowbagger_evals.config import WRAP_UP_AT_PRESSURE as _WRAP_UP_AT_PRESSURE_DEFAULT
 from wowbagger_evals.watch import run_watch
-from wowbagger_evals.config import (
-    NUCLEI_TEMPLATES_DIR as _NUCLEI_TEMPLATES_DIR,
-    RUNS_DIR as _RUNS_DIR,
-    STRIX_BIN as _STRIX_DEFAULT,
-    STRIX_HOME as _STRIX_HOME,
-    SPECIALIST_PACK as _DEFAULT_SPECIALIST_PACK,
-    TARGET_SPECIALIST_PACK as _TARGET_SPECIALIST_PACK,
-    SMOKE_SPECIALIST_PACK as _SMOKE_SPECIALIST_PACK,
-    SANDBOX_IMAGE as _SANDBOX_IMAGE_DEFAULT,
-    LLM as _LLM_DEFAULT,
-    LLM_API_BASE as _LLM_API_BASE_DEFAULT,
-    LLM_API_KEY as _LLM_API_KEY_DEFAULT,
-    CONTEXT_WINDOW as _CONTEXT_WINDOW_DEFAULT,
-    DISABLE_STREAMING as _DISABLE_STREAMING_DEFAULT,
-    EXPLORE_TURNS as _EXPLORE_TURNS_DEFAULT,
-    AUDIT_TURNS as _AUDIT_TURNS_DEFAULT,
-    WRAP_UP_AT_PRESSURE as _WRAP_UP_AT_PRESSURE_DEFAULT,
-)
 
 
 class EngageError(RuntimeError):
@@ -69,7 +69,7 @@ class EngageError(RuntimeError):
 # ---------------------------------------------------------------------------
 
 def now_iso() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    return datetime.now(UTC).replace(microsecond=0).isoformat()
 
 
 def stage_engagement(
@@ -110,12 +110,11 @@ def stage_engagement(
             f.chmod(f.stat().st_mode | 0o666)
 
 
-def _patch_turn_count(additions_path: Path, staged: Path) -> None:
-    """Replace the 'Explorer turns used' placeholder with the real LLM turn count."""
-    output_dir = staged.parent.parent
-    jsonl_files = list(output_dir.glob("strix_runs/*/audit.jsonl"))
+def _count_llm_turns(run_dir: Path) -> int:
+    """Count llm_start events in the first audit.jsonl under run_dir/strix_runs/."""
+    jsonl_files = list(run_dir.glob("strix_runs/*/audit.jsonl"))
     if not jsonl_files:
-        return
+        return 0
     turn_count = 0
     try:
         with open(jsonl_files[0], encoding="utf-8") as f:
@@ -126,10 +125,16 @@ def _patch_turn_count(additions_path: Path, staged: Path) -> None:
                 try:
                     if json.loads(line).get("kind") == "llm_start":
                         turn_count += 1
-                except Exception:
-                    pass
-    except Exception:
-        return
+                except (json.JSONDecodeError, AttributeError):
+                    continue
+    except OSError:
+        pass
+    return turn_count
+
+
+def _patch_turn_count(additions_path: Path, staged: Path) -> None:
+    """Replace the 'Explorer turns used' placeholder with the real LLM turn count."""
+    turn_count = _count_llm_turns(staged.parent.parent)
     if turn_count == 0:
         return
     text = additions_path.read_text(encoding="utf-8")
@@ -196,6 +201,122 @@ def _notify(title: str, body: str, enabled: bool) -> None:
     )
 
 
+def _fixup_strix_runs_permissions(strix_runs_dir: Path) -> None:
+    """Make strix_runs readable by the host user.
+
+    On Linux the sandbox remaps the in-container user to this process's UID
+    (STRIX_HOST_UID), so bind-mounted artifacts are already owned by us — or we
+    are root, which reads anything — and the recursive chmod is a no-op. Without
+    the remap (other platforms) the container writes as a foreign uid.
+    """
+    if not strix_runs_dir.is_dir():
+        return
+    if sys.platform == "linux":
+        return
+    subprocess.run(["sudo", "chmod", "-R", "a+rX", str(strix_runs_dir)], check=False)
+
+
+# ---------------------------------------------------------------------------
+# Persistent sandbox lifecycle (one long-lived container per engagement chain)
+#
+# Every run of a chain sets STRIX_SESSION_KEY to a stable value derived from
+# the engagement dir. The runtime persists the sandbox session state under
+# STRIX_HOME and adopts the previous run's still-running container instead of
+# paying a fresh create + entrypoint + Caido bootstrap. The container is torn
+# down when the chain finishes cleanly; if the chain dies mid-run, the TTL
+# reaper below collects the orphan at the start of the next chain.
+# ---------------------------------------------------------------------------
+
+_SANDBOX_TTL_HOURS_DEFAULT = 24.0
+
+
+def _session_key_for(engagement_dir: Path) -> str:
+    """Stable sandbox session key for an engagement dir."""
+    digest = hashlib.sha256(str(engagement_dir).encode("utf-8")).hexdigest()[:16]
+    return f"wb-{digest}"
+
+
+def _docker_session_containers(session_key: str) -> list[str]:
+    """Container ids carrying this session's strix-session-key label."""
+    try:
+        out = subprocess.run(
+            [
+                "docker",
+                "ps",
+                "-aq",
+                "--filter",
+                f"label=strix-session-key={session_key}",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return []
+    if out.returncode != 0:
+        return []
+    return [line.strip() for line in out.stdout.splitlines() if line.strip()]
+
+
+def _container_age_hours(container_id: str) -> float | None:
+    try:
+        out = subprocess.run(
+            ["docker", "inspect", "--format", "{{.Created}}", container_id],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if out.returncode != 0:
+        return None
+    try:
+        created = datetime.fromisoformat(out.stdout.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (datetime.now(UTC) - created).total_seconds() / 3600
+
+
+def _reap_stale_sandbox(session_key: str, ttl_hours: float) -> None:
+    """Kill containers left by a previous chain of this engagement past the TTL."""
+    for cid in _docker_session_containers(session_key):
+        age = _container_age_hours(cid)
+        if age is None or age <= ttl_hours:
+            continue
+        subprocess.run(["docker", "rm", "-f", cid], check=False, capture_output=True)
+        _log(f"reaped stale sandbox {cid[:12]} (age {age:.1f}h > ttl {ttl_hours:g}h)")
+
+
+def _teardown_sandbox(session_key: str) -> None:
+    """End-of-chain teardown: kill the persistent container and drop its state."""
+    for cid in _docker_session_containers(session_key):
+        subprocess.run(["docker", "rm", "-f", cid], check=False, capture_output=True)
+        _log(f"teardown: removed sandbox {cid[:12]}")
+    state_file = _STRIX_HOME / "sandbox-sessions" / f"{session_key}.json"
+    with contextlib.suppress(OSError):
+        state_file.unlink()
+
+
+def _prepare_live_workspace(staged: Path) -> None:
+    """Reset the live staging dir in place, preserving the directory inode.
+
+    The persistent container holds a bind mount on this directory, so the
+    directory itself must not be replaced — only its contents cleared — or the
+    mount would keep pointing at the old (unlinked) inode.
+    """
+    if staged.is_dir():
+        for child in staged.iterdir():
+            try:
+                if child.is_dir() and not child.is_symlink():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
+            except OSError:
+                _log(f"warning: could not clear {child.name} from live workspace")
+    else:
+        staged.mkdir(parents=True, exist_ok=True)
+
+
 def _next_run_number(engagement_dir: Path) -> int:
     """Scan existing run-NNN-explore dirs to get the next run number."""
     max_n = 0
@@ -204,7 +325,10 @@ def _next_run_number(engagement_dir: Path) -> int:
             if d.is_dir():
                 m = re.match(r"run-(\d+)-explore$", d.name)
                 if m:
-                    max_n = max(max_n, int(m.group(1)))
+                    try:
+                        max_n = max(max_n, int(m.group(1)))
+                    except ValueError:
+                        max_n = max(max_n, 0)
     return max_n + 1
 
 
@@ -222,6 +346,67 @@ def _is_dry_run(engagement_dir: Path) -> bool:
         and "Anomaly Title Here" not in line
     ]
     return len(real_entries) == 0
+
+
+def _record_dry_round(
+    engagement_dir: Path,
+    run_label: str,
+    explore_dir: Path,
+    streak: int,
+    template_master: Path | None = None,
+) -> None:
+    """Record a dry explore round in the master report's Session History table.
+
+    A skipped audit leaves no auditor-written history entry, so engage writes
+    the row itself. If the engagement has no master report yet (first round
+    dry, no audit ever ran), the pack's template is seeded first so there is
+    something to record into. No-op when neither exists.
+    """
+    master = engagement_dir / "master-report.md"
+    if not master.is_file():
+        if template_master is not None and template_master.is_file():
+            shutil.copy2(template_master, master)
+        else:
+            return
+    lines = master.read_text(encoding="utf-8").splitlines()
+
+    section_start = None
+    for i, line in enumerate(lines):
+        if line.strip() == "## Session History":
+            section_start = i
+            break
+    if section_start is None:
+        return
+
+    section_end = len(lines)
+    for j in range(section_start + 1, len(lines)):
+        if lines[j].startswith("## "):
+            section_end = j
+            break
+
+    last_row = None
+    for j in range(section_start + 1, section_end):
+        if lines[j].lstrip().startswith("|"):
+            last_row = j
+
+    turns = _count_llm_turns(explore_dir)
+    row = (
+        f"| {run_label} | {now_iso()[:10]} | {turns} | — | 0 | 0 | "
+        f"dry run ({streak} consecutive) — audit skipped, no [pending-audit] items |"
+    )
+    if last_row is not None:
+        lines.insert(last_row + 1, row)
+    else:
+        insert_at = section_end
+        while insert_at > section_start + 1 and not lines[insert_at - 1].strip():
+            insert_at -= 1
+        lines[insert_at:insert_at] = [
+            "",
+            "| Run | Date | Exp turns | Aud turns | New confirmed | New anomalies | Notes |",
+            "|-----|------|-----------|-----------|---------------|---------------|-------|",
+            row,
+        ]
+    master.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -249,7 +434,13 @@ def _build_and_run_whitebox(
         )
 
     run_dir.mkdir(parents=True, exist_ok=True)
-    staged_engagement = run_dir / "workspace" / "engagement"
+    if common_kwargs.get("session_key"):
+        # Persistent mode: stable staging path so the adopted container's bind
+        # mount keeps pointing at the live engagement copy across rounds.
+        staged_engagement = engagement_dir / "live" / "engagement"
+        _prepare_live_workspace(staged_engagement)
+    else:
+        staged_engagement = run_dir / "workspace" / "engagement"
     artifacts_dir = run_dir / "artifacts"
     artifacts_dir.mkdir(parents=True, exist_ok=True)
 
@@ -293,6 +484,10 @@ def _build_and_run_whitebox(
         "STRIX_COMPACT_ROOT_PROMPT_FILE": str(profile_file),
         "STRIX_HOME": str(_STRIX_HOME),
     }
+    if v := common_kwargs.get("session_key"):
+        strix_env["STRIX_SESSION_KEY"] = v
+    if common_kwargs.get("reuse_caido_project"):
+        strix_env["STRIX_CAIDO_REUSE_PROJECT"] = "1"
     if v := common_kwargs.get("sandbox_network"):
         strix_env["STRIX_DOCKER_SANDBOX_NETWORK"] = v
         if target_hostname := urlparse(target_url).hostname:
@@ -309,6 +504,8 @@ def _build_and_run_whitebox(
         strix_env["STRIX_CONTEXT_WINDOW_TOKENS"] = str(v)
     if v := common_kwargs.get("wrap_up_at_pressure"):
         strix_env["STRIX_CONTEXT_WRAP_UP_PRESSURE"] = str(v)
+    if common_kwargs.get("skip_model_preflight"):
+        strix_env["STRIX_SKIP_MODEL_PREFLIGHT"] = "1"
     if common_kwargs.get("disable_streaming"):
         strix_env["LLM_DISABLE_STREAMING"] = "1"
     if inject_headers := common_kwargs.get("inject_headers"):
@@ -351,14 +548,16 @@ def _build_and_run_whitebox(
     stdout_log = run_dir / "strix.stdout.log"
     stderr_log = run_dir / "strix.stderr.log"
     started = now_iso()
-    with open(stdout_log, "w", encoding="utf-8") as out_f, \
-         open(stderr_log, "w", encoding="utf-8") as err_f:
-        result = subprocess.run(argv, cwd=run_dir, env=env, stdout=out_f, stderr=err_f, check=False)
+    try:
+        with open(stdout_log, "w", encoding="utf-8") as out_f, \
+             open(stderr_log, "w", encoding="utf-8") as err_f:
+            result = subprocess.run(argv, cwd=run_dir, env=env, stdout=out_f, stderr=err_f, check=False)
+    except OSError as exc:
+        raise EngageError(f"could not open strix logs in {run_dir}: {exc}") from exc
     completed = now_iso()
 
     strix_runs_dir = run_dir / "strix_runs"
-    if strix_runs_dir.is_dir():
-        subprocess.run(["sudo", "chmod", "-R", "a+rX", str(strix_runs_dir)], check=False)
+    _fixup_strix_runs_permissions(strix_runs_dir)
 
     stdout_text = stdout_log.read_text(encoding="utf-8", errors="replace")
     soft_exit = result.returncode in {0, 2} or (
@@ -401,7 +600,13 @@ def _build_and_run_target(
         )
 
     run_dir.mkdir(parents=True, exist_ok=True)
-    staged_engagement = run_dir / "workspace" / "engagement"
+    if common_kwargs.get("session_key"):
+        # Persistent mode: stable staging path so the adopted container's bind
+        # mount keeps pointing at the live engagement copy across rounds.
+        staged_engagement = engagement_dir / "live" / "engagement"
+        _prepare_live_workspace(staged_engagement)
+    else:
+        staged_engagement = run_dir / "workspace" / "engagement"
     artifacts_dir = run_dir / "artifacts"
     artifacts_dir.mkdir(parents=True, exist_ok=True)
 
@@ -448,6 +653,10 @@ def _build_and_run_target(
         "STRIX_COMPACT_ROOT_PROMPT_FILE": str(profile_file),
         "STRIX_HOME": str(_STRIX_HOME),
     }
+    if v := common_kwargs.get("session_key"):
+        strix_env["STRIX_SESSION_KEY"] = v
+    if common_kwargs.get("reuse_caido_project"):
+        strix_env["STRIX_CAIDO_REUSE_PROJECT"] = "1"
     if v := common_kwargs.get("sandbox_network"):
         strix_env["STRIX_DOCKER_SANDBOX_NETWORK"] = v
         if target_hostname := urlparse(target_url).hostname:
@@ -464,6 +673,8 @@ def _build_and_run_target(
         strix_env["STRIX_CONTEXT_WINDOW_TOKENS"] = str(v)
     if v := common_kwargs.get("wrap_up_at_pressure"):
         strix_env["STRIX_CONTEXT_WRAP_UP_PRESSURE"] = str(v)
+    if common_kwargs.get("skip_model_preflight"):
+        strix_env["STRIX_SKIP_MODEL_PREFLIGHT"] = "1"
     if common_kwargs.get("disable_streaming"):
         strix_env["LLM_DISABLE_STREAMING"] = "1"
     if inject_headers := common_kwargs.get("inject_headers"):
@@ -506,15 +717,16 @@ def _build_and_run_target(
     stdout_log = run_dir / "strix.stdout.log"
     stderr_log = run_dir / "strix.stderr.log"
     started = now_iso()
-    with open(stdout_log, "w", encoding="utf-8") as out_f, \
-         open(stderr_log, "w", encoding="utf-8") as err_f:
-        result = subprocess.run(argv, cwd=run_dir, env=env, stdout=out_f, stderr=err_f, check=False)
+    try:
+        with open(stdout_log, "w", encoding="utf-8") as out_f, \
+             open(stderr_log, "w", encoding="utf-8") as err_f:
+            result = subprocess.run(argv, cwd=run_dir, env=env, stdout=out_f, stderr=err_f, check=False)
+    except OSError as exc:
+        raise EngageError(f"could not open strix logs in {run_dir}: {exc}") from exc
     completed = now_iso()
 
-    # Make strix_runs readable (written by root-owned container)
-    strix_runs_dir = run_dir / "strix_runs"
-    if strix_runs_dir.is_dir():
-        subprocess.run(["sudo", "chmod", "-R", "a+rX", str(strix_runs_dir)], check=False)
+    # Make strix_runs readable (written by root-owned container on non-Linux)
+    _fixup_strix_runs_permissions(run_dir / "strix_runs")
 
     # rc=1 with "Max turns" in stdout is turn-limit exhaustion, not a hard failure
     stdout_text = stdout_log.read_text(encoding="utf-8", errors="replace")
@@ -646,6 +858,20 @@ def run_chain(args: argparse.Namespace) -> int:
 
     engagement_dir.mkdir(parents=True, exist_ok=True)
 
+    # Persistent sandbox: one long-lived container for the whole chain — each
+    # run adopts the previous run's container instead of paying a fresh create
+    # + entrypoint + Caido bootstrap. A mid-chain abort leaves the container
+    # running (useful for post-mortem); the TTL reaper collects it before the
+    # next chain starts.
+    session_key = _session_key_for(engagement_dir)
+    common_kwargs["session_key"] = session_key
+    common_kwargs["reuse_caido_project"] = True
+    try:
+        ttl_hours = float(os.environ.get("STRIX_SANDBOX_TTL_HOURS", "") or _SANDBOX_TTL_HOURS_DEFAULT)
+    except ValueError:
+        ttl_hours = _SANDBOX_TTL_HOURS_DEFAULT
+    _reap_stale_sandbox(session_key, ttl_hours)
+
     _log(
         f"chain start — dir={engagement_dir.name}  mode={mode}  "
         f"max_rounds={max_rounds}  stop_on_dry_runs={stop_threshold}  "
@@ -653,8 +879,15 @@ def run_chain(args: argparse.Namespace) -> int:
     )
 
     dry_run_streak = 0
+    # Orchestrate sets this for every specialist after the first; plain `run`
+    # leaves it unset, so only rounds ≥ 2 skip the model preflight.
+    skip_preflight_from_start = bool(getattr(args, "skip_model_preflight", False))
 
     for round_num in range(1, max_rounds + 1):
+        # The model route was already proven by an earlier run of this chain —
+        # don't pay another LLM round trip just to re-verify it.
+        common_kwargs["skip_model_preflight"] = skip_preflight_from_start or round_num > 1
+
         run_n = _next_run_number(engagement_dir)
         run_label = f"run-{run_n:03d}"
         _log(f"=== Round {round_num}/{max_rounds} ({run_label}) ===")
@@ -678,20 +911,28 @@ def run_chain(args: argparse.Namespace) -> int:
         _log(f"explore {run_label} done")
 
         # ── Dry-run detection ─────────────────────────────────────────────────
+        saturating = False
         if _is_dry_run(engagement_dir):
             dry_run_streak += 1
             _log(
                 f"dry run — no [pending-audit] items  "
                 f"(streak {dry_run_streak}/{stop_threshold})"
             )
-            if dry_run_streak >= stop_threshold:
-                msg = (
-                    f"chain saturated after round {round_num} "
-                    f"({dry_run_streak} consecutive dry run(s))"
+            if dry_run_streak < stop_threshold:
+                # Auditing a dry explore is a near-no-op that still pays the full
+                # container cycle; record the round in the session history and
+                # move on. The round that trips the threshold still gets the
+                # final confirmation audit below.
+                _record_dry_round(
+                    engagement_dir,
+                    run_label,
+                    explore_dir,
+                    dry_run_streak,
+                    template_master=specialist_pack / "templates" / "master-report.md",
                 )
-                _log(msg)
-                _notify("Engage — chain saturated", msg, notify)
-                return 0
+                _log(f"audit skipped for dry {run_label} — recorded in session history")
+                continue
+            saturating = True
         else:
             if dry_run_streak:
                 _log(f"findings present — dry-run streak reset (was {dry_run_streak})")
@@ -715,12 +956,23 @@ def run_chain(args: argparse.Namespace) -> int:
 
         _log(f"audit {run_label} done")
 
+        if saturating:
+            msg = (
+                f"chain saturated after round {round_num} "
+                f"({dry_run_streak} consecutive dry run(s))"
+            )
+            _log(msg)
+            _notify("Engage — chain saturated", msg, notify)
+            _teardown_sandbox(session_key)
+            return 0
+
     msg = (
         f"chain complete — {max_rounds} round(s) finished  "
         f"engagement: {engagement_dir.name}"
     )
     _log(msg)
     _notify("Engage — chain complete", msg, notify)
+    _teardown_sandbox(session_key)
     return 0
 
 
@@ -751,8 +1003,13 @@ def _smoke_passed(strix_rundir: Path) -> bool | None:
     if "overall **fail**" in text or "result: fail" in text:
         return False
     m = re.search(r'(\d+)\s+fail', text)
-    if m and int(m.group(1)) > 0:
-        return False
+    if m:
+        try:
+            fails = int(m.group(1))
+        except ValueError:
+            fails = 0
+        if fails > 0:
+            return False
     return None
 
 
@@ -808,7 +1065,7 @@ def run_smoke(args: argparse.Namespace) -> int:
         print(f"engage smoke: smoke-test.md not found: {smoke_profile}", file=sys.stderr)
         return 2
 
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
     run_dir = (
         args.output.expanduser().resolve()
         if args.output
@@ -849,6 +1106,13 @@ def run_smoke(args: argparse.Namespace) -> int:
         strix_env["STRIX_CONTEXT_WRAP_UP_PRESSURE"] = str(args.wrap_up_at_pressure)
     if args.disable_streaming:
         strix_env["LLM_DISABLE_STREAMING"] = "1"
+    # One persistent sandbox for all loops of this invocation: continuation
+    # loops adopt loop 1's container instead of paying another cold start. A
+    # fresh key per invocation keeps separate smoke runs isolated. No Caido
+    # project reuse — each loop still gets a fresh project, so the bootstrap
+    # path stays exercised.
+    smoke_session_key = _session_key_for(run_dir)
+    strix_env["STRIX_SESSION_KEY"] = smoke_session_key
 
     instruction_file = run_dir / "instructions.md"
     argv = [
@@ -891,24 +1155,32 @@ def run_smoke(args: argparse.Namespace) -> int:
         stderr_log = run_dir / f"strix-loop-{loop_num:03d}.stderr.log"
         env = os.environ.copy()
         env.update(strix_env)
-        with open(stdout_log, "w", encoding="utf-8") as out_f, \
-             open(stderr_log, "w", encoding="utf-8") as err_f:
-            subprocess.run(argv, cwd=run_dir, env=env, stdout=out_f, stderr=err_f, check=False)
+        # The model route was already proven by loop 1; continuation loops skip the preflight.
+        if loop_num > 1:
+            env["STRIX_SKIP_MODEL_PREFLIGHT"] = "1"
+        try:
+            with open(stdout_log, "w", encoding="utf-8") as out_f, \
+                 open(stderr_log, "w", encoding="utf-8") as err_f:
+                subprocess.run(argv, cwd=run_dir, env=env, stdout=out_f, stderr=err_f, check=False)
+        except OSError as exc:
+            raise EngageError(
+                f"smoke loop {loop_num}: could not open strix logs in {run_dir}: {exc}"
+            ) from exc
 
-        strix_runs_dir = run_dir / "strix_runs"
-        if strix_runs_dir.is_dir():
-            subprocess.run(["sudo", "chmod", "-R", "a+rX", str(strix_runs_dir)], check=False)
+        _fixup_strix_runs_permissions(run_dir / "strix_runs")
 
         strix_rundir = _latest_strix_rundir(run_dir)
         if strix_rundir is None:
             _log(f"FAIL — strix produced no run dir (loop {loop_num})")
             _notify("Engage — smoke FAIL", f"strix produced no run dir (loop {loop_num})", notify)
+            _teardown_sandbox(smoke_session_key)
             return 1
 
         native_report = strix_rundir / "penetration_test_report.md"
         if not native_report.is_file():
             _log(f"FAIL — penetration_test_report.md not found (loop {loop_num})")
             _notify("Engage — smoke FAIL", f"strix report not written (loop {loop_num})", notify)
+            _teardown_sandbox(smoke_session_key)
             return 1
 
         report_text = native_report.read_text(encoding="utf-8", errors="replace")
@@ -938,10 +1210,12 @@ def run_smoke(args: argparse.Namespace) -> int:
     if passed:
         _log(f"PASS — smoke complete  report={master_path}")
         _notify("Engage — smoke PASS", f"All tools verified — {master_path}", notify)
+        _teardown_sandbox(smoke_session_key)
         return 0
 
     _log(f"FAIL — smoke failed  report={master_path}")
     _notify("Engage — smoke FAIL", f"Failures detected — {master_path}", notify)
+    _teardown_sandbox(smoke_session_key)
     return 1
 
 
@@ -956,13 +1230,101 @@ def _load_specialists_json(specialist_pack: Path) -> dict[str, Any]:
             f"specialists.json not found in specialist pack: {specialist_pack}\n"
             f"  Create {path} — see docs/runbooks/engage-pipeline-plan.md Phase 5."
         )
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise EngageError(f"could not read {path}: {exc}") from exc
+
+
+# ---------------------------------------------------------------------------
+# Layered sandbox images (§8.4)
+#
+# The monolithic image is split into a base image plus thin per-domain variant
+# layers (containers/base + containers/variants/*). Web-generalist specialists
+# get the browser variant (base + chromium/agent-browser); domain specialists
+# get their own thin layer. An explicit "image" field in specialists.json
+# always wins over the defaults below.
+# ---------------------------------------------------------------------------
+
+_VARIANT_IMAGES: dict[str, str] = {
+    "engagement-explore": "browser",
+    "recon": "browser",
+    "auth": "browser",
+    "authz": "browser",
+    "injection": "browser",
+    "llm": "browser",
+    "static": "static",
+    "binary": "re",
+    "cloud": "cloud",
+    "protocol": "protocol",
+}
+
+_ALL_VARIANTS = ("re", "cloud", "browser", "protocol", "static")
+
+
+def _docker_image_exists(image: str) -> bool:
+    try:
+        out = subprocess.run(
+            ["docker", "image", "inspect", image],
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return False
+    return out.returncode == 0
+
+
+def _variant_image_ref(base_image: str, variant: str) -> str:
+    """Derive a variant image ref from the configured base image ref."""
+    name = base_image.rsplit("/", 1)[-1].split(":")[0].split("@")[0]
+    if not name.startswith("wowbagger"):
+        # A custom image — don't assume our naming scheme.
+        return base_image
+    prefix = base_image[: len(base_image) - len(name)]
+    return f"{prefix}wowbagger-{variant}"
+
+
+def _resolve_specialist_image(
+    specialist_key: str,
+    entry: dict,
+    base_image: str | None,
+) -> str | None:
+    """Pick the sandbox image for a specialist run.
+
+    Precedence: an explicit ``image`` field in specialists.json (a bare variant
+    name like ``"re"`` or a full image ref) > the default variant mapping >
+    the configured base image. When a resolved variant image is missing locally
+    but the base is present, fall back to the base — the agent can install
+    what it needs and the base covers the common path.
+    """
+    if not base_image:
+        return None
+    requested = entry.get("image")
+    if isinstance(requested, str) and requested.strip():
+        req = requested.strip()
+        if "/" not in req and "@" not in req:
+            image = _variant_image_ref(base_image, req)
+        else:
+            image = req
+    elif specialist_key in _VARIANT_IMAGES:
+        image = _variant_image_ref(base_image, _VARIANT_IMAGES[specialist_key])
+    else:
+        image = base_image
+    if image != base_image and not _docker_image_exists(image) and _docker_image_exists(base_image):
+        _log(f"{specialist_key}: image {image} not found locally — falling back to {base_image}")
+        return base_image
+    return image
 
 
 def _load_chain_state(engagement_dir: Path) -> dict[str, Any]:
     path = engagement_dir / "chain-state.json"
     if path.is_file():
-        return json.loads(path.read_text(encoding="utf-8"))
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise EngageError(
+                f"corrupt chain state {path}: {exc} — delete the file to start fresh"
+            ) from exc
     return {
         "exhausted": [],
         "current": None,
@@ -1044,7 +1406,6 @@ def _build_coordinator_prompt(
     available: list[str],
     exhausted: list[str],
 ) -> str:
-    import re as _re
     leads = _extract_leads_section(master_report)
     leads_block = (
         f"Open leads from last specialist:\n"
@@ -1057,7 +1418,6 @@ def _build_coordinator_prompt(
     gap_lines = []
     for key in sorted(gaps, key=lambda k: -len(gaps[k])):
         untested_str = ", ".join(gaps[key])
-        desc = manifest[key].get("description", "")
         gap_lines.append(f"  {key}: {untested_str}")
     gap_block = (
         "Pre-computed coverage gap — these specialists have surfaces NOT present in the "
@@ -1089,24 +1449,35 @@ def _build_coordinator_prompt(
     )
 
 
+def _llm_post_json(url: str, body: bytes, headers: dict[str, str]) -> dict:
+    """POST JSON to an http(s) endpoint and return the parsed response."""
+    scheme = urlparse(url).scheme
+    if scheme not in ("http", "https"):
+        raise EngageError(f"unsupported URL scheme for LLM endpoint: {scheme!r}")
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")  # noqa: S310
+    with urllib.request.urlopen(req, timeout=600) as resp:  # noqa: S310
+        raw = resp.read()
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise EngageError(f"LLM endpoint returned invalid JSON: {exc}") from exc
+
+
 def _llm_anthropic(model: str, prompt: str, api_key: str) -> str:
     body = json.dumps({
         "model": model,
         "max_tokens": 2048,
         "messages": [{"role": "user", "content": prompt}],
     }).encode()
-    req = urllib.request.Request(
+    data = _llm_post_json(
         "https://api.anthropic.com/v1/messages",
-        data=body,
-        headers={
+        body,
+        {
             "Content-Type": "application/json",
             "x-api-key": api_key,
             "anthropic-version": "2023-06-01",
         },
-        method="POST",
     )
-    with urllib.request.urlopen(req, timeout=600) as resp:
-        data = json.loads(resp.read())
     return data["content"][0]["text"]
 
 
@@ -1117,17 +1488,14 @@ def _llm_openai_compat(model: str, prompt: str, api_base: str, api_key: str) -> 
         "max_tokens": 2048,
         "messages": [{"role": "user", "content": prompt}],
     }).encode()
-    req = urllib.request.Request(
+    data = _llm_post_json(
         url,
-        data=body,
-        headers={
+        body,
+        {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
         },
-        method="POST",
     )
-    with urllib.request.urlopen(req, timeout=600) as resp:
-        data = json.loads(resp.read())
     return data["choices"][0]["message"]["content"]
 
 
@@ -1190,7 +1558,6 @@ def run_orchestrate(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    strix = args.strix.expanduser()
     notify = not args.no_notify
 
     if args.specialist_pack is not None:
@@ -1229,6 +1596,10 @@ def run_orchestrate(args: argparse.Namespace) -> int:
 
     with tempfile.TemporaryDirectory(prefix="engage-pack-") as tmpdir:
         tmp = Path(tmpdir)
+        # Specialists after the first in this invocation (and any resumed chain
+        # that already completed specialists) skip the model preflight: the
+        # route was proven by an earlier run.
+        specialists_run_this_invocation = 0
 
         while True:
             available = [s for s in manifest if s not in state["exhausted"]]
@@ -1271,8 +1642,16 @@ def run_orchestrate(args: argparse.Namespace) -> int:
             # Build args namespace for the inner run_chain call
             chain_ns = argparse.Namespace(**vars(args))
             chain_ns.specialist_pack = temp_pack
+            # Resolve the layered image for this specialist (containers/variants/*).
+            chain_ns.sandbox_image = _resolve_specialist_image(
+                next_sp, manifest[next_sp], chain_ns.sandbox_image
+            )
             chain_ns.no_notify = True   # outer loop handles notifications
             chain_ns.rounds = args.rounds_per_specialist or 999
+            chain_ns.skip_model_preflight = (
+                specialists_run_this_invocation > 0 or len(state["exhausted"]) > 0
+            )
+            specialists_run_this_invocation += 1
 
             try:
                 rc = run_chain(chain_ns)
@@ -1424,7 +1803,7 @@ def _add_run_args(p: argparse.ArgumentParser) -> None:
         default=None,
         help=(
             "Docker image for strix sandbox "
-            f"(default: ENGAGE_SANDBOX_IMAGE env / config sandbox_image"
+            "(default: ENGAGE_SANDBOX_IMAGE env / config sandbox_image"
             + (f" / {_SANDBOX_IMAGE_DEFAULT}" if _SANDBOX_IMAGE_DEFAULT else "") + ")"
         ),
     )
@@ -1483,7 +1862,7 @@ def _add_smoke_args(p: argparse.ArgumentParser) -> None:
         default=None,
         help=(
             "Docker image to smoke-test "
-            f"(default: ENGAGE_SANDBOX_IMAGE env / config sandbox_image"
+            "(default: ENGAGE_SANDBOX_IMAGE env / config sandbox_image"
             + (f" / {_SANDBOX_IMAGE_DEFAULT}" if _SANDBOX_IMAGE_DEFAULT else "") + ")"
         ),
     )
@@ -1555,6 +1934,126 @@ def _add_watch_args(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_build_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--for",
+        dest="specialists",
+        nargs="*",
+        metavar="SPECIALIST",
+        help="build images for these specialists (default: all known specialists)",
+    )
+    p.add_argument(
+        "--all",
+        action="store_true",
+        help="build the base image plus every variant",
+    )
+    p.add_argument(
+        "--base-only",
+        action="store_true",
+        help="build only the base image",
+    )
+    p.add_argument(
+        "--registry",
+        default=None,
+        metavar="REGISTRY/ORG",
+        help="image prefix (default: ghcr.io/<owner from git remote, else THE-M0P>)",
+    )
+    p.add_argument(
+        "--pull-base",
+        action="store_true",
+        help="pull the published base image instead of building it locally",
+    )
+    p.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="pass --no-cache to docker build",
+    )
+
+
+def _repo_root() -> Path:
+    # evals/src/wowbagger_evals/engage.py → up three levels is the repo root.
+    return Path(__file__).resolve().parents[3]
+
+
+def _default_registry() -> str:
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(_repo_root()), "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        url = out.stdout.strip()
+        if "/" in url:
+            owner = url.rsplit("/", 1)[-1].split(":")[0].removesuffix(".git")
+            if owner:
+                return f"ghcr.io/{owner}"
+    except OSError:
+        pass
+    return "ghcr.io/THE-M0P"
+
+
+def run_build(args: argparse.Namespace) -> int:
+    """Build the layered sandbox images (base + needed variants)."""
+    registry = args.registry or _default_registry()
+    base_ref = f"{registry}/wowbagger-base"
+    root = _repo_root()
+    containers = root / "containers"
+
+    if args.base_only:
+        variants: list[str] = []
+    elif args.all or not args.specialists:
+        variants = list(_ALL_VARIANTS)
+    else:
+        wanted = set()
+        for key in args.specialists:
+            if key in _VARIANT_IMAGES:
+                wanted.add(_VARIANT_IMAGES[key])
+            else:
+                _log(f"warning: unknown specialist {key!r} — using base image only")
+        variants = sorted(wanted)
+
+    cache_flags = ["--no-cache"] if args.no_cache else []
+
+    def _docker_build(dockerfile: Path, ref: str, extra_args: list[str]) -> None:
+        cmd = [
+            "docker", "build",
+            "--progress", "plain",
+            *cache_flags,
+            *extra_args,
+            "-f", str(dockerfile),
+            "-t", ref,
+            str(root),
+        ]
+        _log(f"building {ref} ({dockerfile.relative_to(root)})")
+        result = subprocess.run(cmd, check=False)
+        if result.returncode != 0:
+            raise EngageError(f"docker build failed for {ref} (rc={result.returncode})")
+
+    if args.pull_base:
+        _log(f"pulling {base_ref}")
+        result = subprocess.run(["docker", "pull", base_ref], check=False)
+        if result.returncode != 0:
+            raise EngageError(f"docker pull failed for {base_ref} (rc={result.returncode})")
+    else:
+        _docker_build(containers / "base" / "Dockerfile", base_ref, [])
+
+    for variant in variants:
+        ref = f"{registry}/wowbagger-{variant}"
+        if _docker_image_exists(ref) and not args.no_cache:
+            _log(f"{ref} already present — skipping (use --no-cache to force)")
+            continue
+        _docker_build(
+            containers / "variants" / variant / "Dockerfile",
+            ref,
+            ["--build-arg", f"BASE_IMAGE={base_ref}"],
+        )
+
+    built = [base_ref] + [f"{registry}/wowbagger-{v}" for v in variants]
+    _log(f"done — images: {', '.join(built)}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="engage",
@@ -1609,6 +2108,12 @@ examples:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     _add_watch_args(watch_p)
+    build_p = sub.add_parser(
+        "build",
+        help="build the layered sandbox images (base + per-specialist variants)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    _add_build_args(build_p)
     return parser
 
 
@@ -1651,6 +2156,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "watch":
         return run_watch(args)
+
+    if args.command == "build":
+        try:
+            return run_build(args)
+        except EngageError as exc:
+            print(f"engage: {exc}", file=sys.stderr)
+            return 2
 
     parser.error(f"unknown command: {args.command}")
     return 1

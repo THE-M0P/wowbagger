@@ -75,8 +75,6 @@ if [ "$CAIDO_READY" = false ]; then
   exit 1
 fi
 
-sleep 2
-
 echo "Caido is up — host bootstraps the guest token + project via the Python SDK."
 
 echo "Configuring system-wide proxy settings..."
@@ -117,11 +115,8 @@ echo ". /etc/profile.d/proxy.sh" >> ~/.zshrc
 
 echo "✅ System-wide proxy configuration complete"
 
-echo "Adding CA to browser trust store..."
-sudo -u pentester mkdir -p /home/pentester/.pki/nssdb
-sudo -u pentester certutil -N -d sql:/home/pentester/.pki/nssdb --empty-password
-sudo -u pentester certutil -A -n "Testing Root CA" -t "C,," -i /app/certs/ca.crt -d sql:/home/pentester/.pki/nssdb
-echo "✅ CA added to browser trust store"
+# The browser NSS trust DB is baked into the image at build time (the CA never
+# changes after build), so no per-start certutil work is needed here.
 
 mkdir -p /workspace/.agent-browser-screenshots
 

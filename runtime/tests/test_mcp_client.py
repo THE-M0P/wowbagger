@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
@@ -101,7 +102,12 @@ def _clear_mcp_env(monkeypatch: pytest.MonkeyPatch) -> None:
     include/exclude selection, so a shell that has them set (from using
     --mcp-config or --mcp-server) would otherwise filter what these tests see.
     """
-    for name in ("STRIX_MCP_CONFIG", "STRIX_MCP_ONLY", "STRIX_MCP_EXCLUDE"):
+    for name in (
+        "STRIX_MCP_CONFIG",
+        "STRIX_MCP_ONLY",
+        "STRIX_MCP_EXCLUDE",
+        "STRIX_MCP_CONNECT_TIMEOUT",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -612,6 +618,95 @@ async def test_connect_cleans_up_when_cancelled_mid_connect(
     # The server being connected when cancelled, and the one already connected,
     # are both cleaned up rather than orphaned.
     assert cleaned == ["bad", "good"]
+
+
+# --- connect timeout and parallelism -----------------------------------------
+
+
+class SlowMCPServer(FakeMCPServer):
+    """A server whose connect hangs for a while before succeeding."""
+
+    def __init__(self, name: str, tools: list[MCPTool], delay: float) -> None:
+        super().__init__(name, tools)
+        self._delay = delay
+
+    async def connect(self) -> None:
+        await asyncio.sleep(self._delay)
+
+
+def test_mcp_connect_timeout_default_and_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("STRIX_MCP_CONNECT_TIMEOUT", raising=False)
+    assert mcp_client._mcp_connect_timeout() == 10.0
+
+    monkeypatch.setenv("STRIX_MCP_CONNECT_TIMEOUT", "0")
+    assert mcp_client._mcp_connect_timeout() is None
+
+    monkeypatch.setenv("STRIX_MCP_CONNECT_TIMEOUT", "2.5")
+    assert mcp_client._mcp_connect_timeout() == 2.5
+
+    monkeypatch.setenv("STRIX_MCP_CONNECT_TIMEOUT", "not-a-number")
+    assert mcp_client._mcp_connect_timeout() == 10.0
+
+
+@pytest.mark.asyncio
+async def test_unresponsive_server_is_skipped_after_the_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("STRIX_MCP_CONNECT_TIMEOUT", "0.3")
+    servers = {"slow": SlowMCPServer("slow", [_mcp_tool("t")], delay=5)}
+    monkeypatch.setattr(mcp_client, "_build_server", lambda config: servers[config.name])
+    config = McpConnectionConfig(name="slow", url="https://mcp.example.com", allowed_tools=["t"])
+
+    started = time.monotonic()
+    connections = await mcp_client.connect_mcp_servers([config])
+    elapsed = time.monotonic() - started
+
+    # Bounded by the timeout, not by the server's 5s hang.
+    assert connections == []
+    assert elapsed < 2
+
+
+@pytest.mark.asyncio
+async def test_connections_are_attempted_in_parallel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Two servers that both exceed the timeout: sequential attempts would take
+    # 2x the timeout, parallel ones take just one.
+    monkeypatch.setenv("STRIX_MCP_CONNECT_TIMEOUT", "0.3")
+    servers = {
+        "a": SlowMCPServer("a", [_mcp_tool("t")], delay=5),
+        "b": SlowMCPServer("b", [_mcp_tool("t")], delay=5),
+    }
+    monkeypatch.setattr(mcp_client, "_build_server", lambda config: servers[config.name])
+    configs = [
+        McpConnectionConfig(name="a", url="https://mcp.example.com", allowed_tools=["t"]),
+        McpConnectionConfig(name="b", url="https://mcp.example.com", allowed_tools=["t"]),
+    ]
+
+    started = time.monotonic()
+    connections = await mcp_client.connect_mcp_servers(configs)
+    elapsed = time.monotonic() - started
+
+    assert connections == []
+    # Under sequential cost (0.6s) with margin; a parallel run finishes in ~0.3s.
+    assert elapsed < 0.5
+
+
+@pytest.mark.asyncio
+async def test_slow_but_responsive_server_still_connects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("STRIX_MCP_CONNECT_TIMEOUT", "2")
+    servers = {"ok": SlowMCPServer("ok", [_mcp_tool("t")], delay=0.05)}
+    monkeypatch.setattr(mcp_client, "_build_server", lambda config: servers[config.name])
+    config = McpConnectionConfig(name="ok", url="https://mcp.example.com", allowed_tools=["t"])
+
+    connections = await mcp_client.connect_mcp_servers([config])
+
+    assert [c.name for c in connections] == ["ok"]
+    assert connections[0].tool_count == 1
 
 
 # --- duplicate names and run selection ---------------------------------------

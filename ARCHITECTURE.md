@@ -83,7 +83,11 @@ For each round `N` (up to `--rounds`):
    with the profile injected via `STRIX_COMPACT_ROOT_PROMPT_FILE` and all LLM/sandbox
    settings passed as env vars (`STRIX_IMAGE`, `STRIX_LLM`, `LLM_API_BASE/KEY`,
    `STRIX_CONTEXT_WINDOW_TOKENS`, `STRIX_CONTEXT_WRAP_UP_PRESSURE`,
-   `STRIX_INJECT_HEADERS`, `STRIX_BLOCK_HOSTS`, …). stdout/stderr stream to
+   `STRIX_INJECT_HEADERS`, `STRIX_BLOCK_HOSTS`, …). From the second round of a chain
+   on (and for every specialist after the first under `orchestrate`, and smoke-test
+   continuation loops), engage also sets `STRIX_SKIP_MODEL_PREFLIGHT=1`: the model
+   route was already proven by an earlier run, so the per-run "Reply with just 'OK'"
+   preflight round trip is skipped. stdout/stderr stream to
    `strix.stdout.log` / `strix.stderr.log` so `tail -f` works mid-run.
 
    The explorer's deliverable is `run-additions.md`: `[pending-audit]` findings,
@@ -145,6 +149,8 @@ target, and parses the verdict from Strix's native `penetration_test_report.md`
 `context_compaction_skip` / `no_summary_room` event in `audit.jsonl`), it stages the
 partial report into the workspace and re-runs (up to `--max-smoke-loops`, default 5),
 continuing where it left off. All loops accumulate in `smoke-master-report.md`.
+Continuation loops adopt loop 1's still-running container (§8.3) instead of paying
+another cold start; each loop still gets a fresh Caido project.
 
 ### 1.5 `engage watch` — live dashboard
 
@@ -259,7 +265,9 @@ and telemetry (PostHog/scarf, disabled by `engage` via `STRIX_TELEMETRY=0`).
   hashcat), a headless Chromium for `agent-browser`, Caido, Python venvs, SecLists, and
   the `<tool>-parse` wrapper scripts.
 
-The image generates its own MITM CA at build time (`/app/certs/ca.p12`), and
+The image generates its own MITM CA at build time (`/app/certs/ca.p12`) and bakes
+it into the browser's NSS trust store (`~/.pki/nssdb`) in the same build step —
+the CA never changes after build, so no per-start `certutil` work is needed.
 `docker-entrypoint.sh` does the per-run boot:
 
 1. If `STRIX_HOST_UID` is set, re-maps the `pentester` user to the host UID (via
@@ -267,10 +275,10 @@ The image generates its own MITM CA at build time (`/app/certs/ca.p12`), and
    owned by you, not root.
 2. Starts **caido-cli** on port 48080 with that CA and waits for the API.
 3. Sets system-wide proxy env (`http_proxy`/`https_proxy` → 127.0.0.1:48080) in
-   `/etc/profile.d`, `/etc/environment`, `.bashrc`, `.zshrc`, and `wgetrc`, and adds
-   the CA to the browser's NSS trust store — so *every* tool the agent runs, including
-   `curl` and `python requests`, goes through the Caido proxy and gets recorded in the
-   proxy's request log (which the agent can query via the proxy tools).
+   `/etc/profile.d`, `/etc/environment`, `.bashrc`, `.zshrc`, and `wgetrc` — so
+   *every* tool the agent runs, including `curl` and `python requests`, goes
+   through the Caido proxy and gets recorded in the proxy's request log (which
+   the agent can query via the proxy tools).
 4. `exec "$@"` — the keep-alive command.
 
 ### 3.1 The patched Docker client
@@ -431,112 +439,128 @@ wowbagger/
 ## 8. Improvement opportunities
 
 *Audit of 2026-11-19, focused on two pain points: (a) the long dead time between
-steps, and (b) the ~1-hour image build.*
+steps, and (b) the ~1-hour image build. Status updated as items land: §8.2–§8.3
+are implemented; §8.4–§8.5 remain proposed.*
 
-### 8.1 Where the time actually goes between steps
+#### 8.1 Where the time actually goes between steps
 
-The single most important structural fact: **every round is a cold start.** Each
-explore or audit run spawns a fresh `strix` process, which creates a fresh Docker
-container, runs the full entrypoint, bootstraps Caido, does an LLM preflight, and
-only then starts the agent. Teardown kills the container at the end of the run
-(`session_manager.cleanup`), so nothing carries over to the next round. The per-round
-fixed cost, in order of occurrence:
+For standalone `strix` invocations **every run is a cold start**: a fresh `strix`
+process creates a fresh Docker container, runs the full entrypoint, bootstraps
+Caido, does an LLM preflight, and only then starts the agent. (Under `engage`
+chains this is now largely gone — see §8.3: rounds after the first *adopt* the
+previous run's still-running container.) The per-run fixed cost, in order of
+occurrence:
 
 | # | Step | Where | Cost |
 |---|------|-------|------|
 | 1 | Python startup + heavy imports (agents SDK, litellm, caido_sdk_client, docker) | `strix/interface/main.py` → `strix/llm/warmup.py` | ~2–5 s (partially hidden by the import-warmup thread, but the preflight below blocks on it) |
-| 2 | **Model preflight** — a real `"Reply with just 'OK'"` LLM round trip, ×2 if a dedupe model is configured | `strix/interface/main.py::warm_up_llm` → `strix/interface/scan_setup.py::preflight_model_connection` | 5–30+ s per round (more for reasoning models). Pure overhead: engage already proved the model works in the previous round |
-| 3 | Container create + `docker-entrypoint.sh`: UID remap with `chown -R /home/pentester` (several GB of tooling: go/bin, .npm-global, tools/, .tree-sitter), Caido start + readiness poll (up to 30 s), `sleep 2`, `certutil` NSS trust-DB rebuild | `containers/docker-entrypoint.sh` | ~15–45 s |
-| 4 | Caido bootstrap: `loginAsGuest` retry loop, SDK `connect()`, project create, intercept-disable, tamper rules (3+ GraphQL calls per injected header) | `strix/runtime/caido_bootstrap.py` | ~2–10 s |
-| 5 | MCP server connections (fail-open, but each unresponsive configured server adds its full timeout) | `strix/core/runner.py` | 0–30 s |
+| 2 | **Model preflight** — a real `"Reply with 'OK'"` LLM round trip, ×2 if a dedupe model is configured; skipped when `STRIX_SKIP_MODEL_PREFLIGHT=1` (engage sets it for rounds ≥ 2 / specialists after the first) | `strix/interface/main.py::warm_up_llm` → `strix/interface/scan_setup.py::preflight_model_connection` | 5–30+ s per round (more for reasoning models). Pure overhead: engage already proved the model works in the previous round |
+| 3 | Container create + `docker-entrypoint.sh`: UID remap with `chown -R /home/pentester` (several GB of tooling: go/bin, .npm-global, tools/, .tree-sitter), Caido start + readiness poll (up to 30 s). *Skipped entirely for adopted containers (§8.3).* | `containers/docker-entrypoint.sh` | ~15–45 s |
+| 4 | Caido bootstrap: `loginAsGuest` retry loop, SDK `connect()`, project select/create, intercept-disable, tamper rules (3+ GraphQL calls per injected header). *On adopted containers the existing project is selected, so the explorer's request history is visible to the auditor.* | `strix/runtime/caido_bootstrap.py` | ~2–10 s |
+| 5 | MCP server connections (fail-open; each unresponsive configured server is now bounded by `STRIX_MCP_CONNECT_TIMEOUT`, default 10 s, attempted in parallel) | `strix/core/runner.py` → `strix/tools/mcp/client.py` | 0–10 s |
 | 6 | First agent turn: model cold start until the first tool call | `strix/core/execution.py` | ~5–30 s |
 
-So a typical round pays **~1–3 minutes of overhead before the agent does useful
-work**. A 5-round chain pays that 10× (explore + audit each); an orchestration over
-several specialists pays it dozens of times. That is the "long time to move from one
-step to another."
+So a typical *standalone* run pays **~1–3 minutes of overhead before the agent
+does useful work**. Under `engage`, only the chain's first run pays it; every
+later run adopts the running container (§8.3) and pays roughly the Caido
+re-select + first-turn cost instead.
 
 Two secondary observations:
 
-- **The audit on a dry explore is a near-no-op that still pays the full cost.** The
+- **The audit on a dry explore is a near-noop that still pays the full cost.** The
   auditor profiles say "if all three lists are empty, write a one-line note and call
   `finish_scan`" — but the chain still runs a complete container + preflight + agent
   cycle for it (`run_chain` in `evals/src/wowbagger_evals/engage.py` only stops after
-  *two* consecutive dry runs, and audits in between).
+  *two* consecutive dry runs, and audits in between). *(Fixed by §8.2 item 2: non-final
+  dry rounds skip the audit and record themselves in the Session History table; only
+  the round that trips the threshold still gets the confirmation audit.)*
 - **Each run gets a fresh Caido project, so the auditor cannot see the explorer's
   traffic.** The explorer's request history dies with its container; the auditor
   re-derives everything from `run-additions.md` text instead of replaying against the
   actual captured requests. This is a functional loss, not just a speed one.
 
-### 8.2 Quick wins (small changes, no architecture change)
+### 8.2 Quick wins (small changes, no architecture change) — ✅ implemented
 
-1. **Skip the model preflight after the first round.** Add e.g.
-   `STRIX_SKIP_MODEL_PREFLIGHT=1`; `engage` sets it for rounds ≥ 2 of a chain (and for
-   every specialist after the first in an orchestration). The preflight's real job —
-   catching a misconfigured model — only matters once per engagement. Saves 5–30+ s
-   per round.
-2. **Skip the audit when the explore was dry.** In `run_chain`, when `_is_dry_run()`
-   is true and the streak hasn't reached `--stop-on-dry-runs`, don't launch the audit
-   run — record the dry round in `master-report.md`'s session history instead. On a
-   saturating target this roughly halves the number of container cycles. (Keep the
-   final confirmation audit on the round that *trips* the stop threshold, if desired.)
-3. **Bake the NSS trust DB into the image at build time.** The CA is generated during
-   the image build and never changes afterwards, yet the entrypoint recreates
-   `~/.pki/nssdb` with `certutil -N`/`-A` on every container start. Do it once in the
-   Dockerfile; drop it from the entrypoint.
-4. **Drop the `sleep 2` after Caido readiness** in `docker-entrypoint.sh` — the
+1. **Skip the model preflight after the first round.** `STRIX_SKIP_MODEL_PREFLIGHT=1`
+   makes the CLI/TUI preflight a no-op; `engage` sets it for rounds ≥ 2 of a chain,
+   every specialist after the first in an orchestration (and resumed chains), and
+   smoke-test continuation loops. The preflight's real job — catching a misconfigured
+   model — only matters once per engagement. Saves 5–30+ s per run.
+2. **Skip the audit when the explore was dry.** In `run_chain`, a dry round that has
+   not yet reached `--stop-on-dry-runs` records itself in `master-report.md`'s
+   Session History table instead of launching an audit container; the round that
+   trips the threshold still gets the final confirmation audit. On a saturating
+   target this removes most of the audit container cycles.
+3. **Baked the NSS trust DB into the image at build time** — the entrypoint no
+   longer recreates `~/.pki/nssdb` with `certutil` on every container start.
+4. **Dropped the `sleep 2` after Caido readiness** in `docker-entrypoint.sh` — the
    readiness loop already confirmed the GraphQL API is serving.
-5. **Make the post-run `sudo chmod -R a+rX` conditional.** When `STRIX_HOST_UID`
-   remapping is active, files are already owned by the host user; the recursive chmod
-   is only needed for runs where it isn't.
-6. **Bound MCP connection attempts** (short default timeout, connect in parallel)
-   so a dead configured server can't stall every run start.
+5. **Made the post-run `sudo chmod -R a+rX` conditional** — skipped on Linux, where
+   the `STRIX_HOST_UID` remap means artifacts are already owned by the invoking user
+   (or we are root); still applied on other platforms.
+6. **Bounded MCP connection attempts** — each configured server now connects in
+   parallel under a per-server timeout (`STRIX_MCP_CONNECT_TIMEOUT`, default 10 s,
+   0 disables), so a dead or unresponsive server can't stall every run start.
+   Invalid JSON tool input now surfaces as a structured `ModelBehaviorError`.
 
-### 8.3 Persistent sandbox per engagement (the big win)
+### 8.3 Persistent sandbox per engagement (the big win) — ✅ implemented
 
 **One long-lived container per engagement chain (or per specialist), not one per
 run.** This attacks rows 3–4 of the table above directly, and fixes the lost-proxy-
 history problem for free.
 
-Design:
+How it works:
 
-- The runtime fork already labels containers (`strix-run-id`) and caches sessions per
-  `scan_id` (`strix/runtime/session_manager.py::_SESSION_CACHE`). Add a **session key**
-  concept: `STRIX_SESSION_KEY` (e.g. a hash of the engagement dir, set by `engage`)
-  plus `STRIX_ATTACH_CONTAINER=<id>` for cross-process adoption.
-- `engage` starts the chain by creating the container as today. For each subsequent
-  run it passes the same session key; `session_manager.create_or_reuse` finds the
-  running container by label, adopts it (new SDK session, same container — the
-  entrypoint has already run, so Caido is up and the trust store exists), and performs
-  a **reset**: swap the `/workspace/engagement` bind mount for the newly staged one,
-  create a fresh Caido project (or clear the request log), optionally wipe `/tmp` and
-  agent scratch dirs via a small `reset` exec script.
-- Teardown happens at chain/orchestration end, or on crash: `engage` start prunes
-  orphans matching the engagement label with a TTL (e.g. > 24 h). `engage watch` can
-  show the container's age/state.
-- **Guards:** cap container age (recreate after N runs or H hours) to bound memory
-  growth and drift; fresh `/workspace` mount per run is the state-isolation contract;
-  the auditor now inherits the explorer's Caido request history via the shared proxy
-  (or an exported request log copied into the engagement dir).
+- **Session key.** `engage` derives a stable `STRIX_SESSION_KEY` (hash of the
+  engagement dir) and sets it on every run of the chain — explore *and* audit,
+  every round. The runtime persists the sandbox session state (container id,
+  image, manifest, exposed ports) to `$STRIX_HOME/sandbox-sessions/<key>.json`
+  after creating a container (`strix/runtime/docker_client.py`).
+- **Adoption.** On the next run with the same key, `StrixDockerSandboxClient.create()`
+  finds the stored state and, if the container is still running (and image / ports /
+  network still match), wraps it in a fresh SDK session with *preserved start state*
+  — the same flow the SDK's own `resume()` uses. `start()` then only re-probes the
+  workspace root instead of recreating the container: no entrypoint, no UID remap,
+  no Caido startup, no trust-DB rebuild. Any mismatch (image changed, container
+  gone, daemon down) falls through to a fresh create, which re-persists state —
+  stale state self-heals.
+- **Bind-mount stability.** The docker backend bind-mounts local sources into the
+  container, so the mount's host path must not move between runs. `engage` therefore
+  stages the engagement into a stable `<engagement-dir>/live/engagement` path and
+  resets it *in place* (contents cleared, directory inode kept) before each run —
+  the adopted container's mount always sees the freshly staged files, and agent
+  edits write straight back to that dir.
+- **Caido history.** `engage` sets `STRIX_CAIDO_REUSE_PROJECT=1`; the bootstrap then
+  selects the project the previous run left behind (preferring the one named
+  `sandbox`, else the most recently created) instead of creating a blank one — so
+  the auditor sees the explorer's actual captured traffic, and later specialists
+  see earlier specialists'. Without the flag, behavior is unchanged (fresh project
+  per run).
+- **Lifetime.** With a session key active, `client.delete()` no longer kills the
+  container at process exit. `engage` tears the sandbox down (kill + drop state)
+  when a chain completes or saturates; an aborted chain leaves the container
+  running for post-mortem, and the next chain start reaps orphans older than
+  `STRIX_SANDBOX_TTL_HOURS` (default 24 h) via the `strix-session-key` container
+  label.
+- **Smoke tests** (§1.4) get a per-*invocation* key: continuation loops adopt loop
+  1's container, while separate smoke runs stay isolated. Each loop still gets a
+  fresh Caido project so the bootstrap path stays exercised.
 
-Expected effect: round-to-round overhead drops from ~1–3 min to ~10–30 s (adopt +
-reset + first turn), and the smoke-test continuation loops (§1.4) get the same benefit.
+Expected effect: round-to-round overhead drops from ~1–3 min to roughly the Caido
+re-select + first-turn cost (~10–30 s). Under orchestration each specialist chain
+starts fresh (teardown at chain end), but every round inside a specialist is cheap.
 
-Simpler interim variant if cross-process adoption feels too invasive: have `engage`
-run one `strix` process per *specialist* (not per round) and pass each round's profile
-as a new instruction — the SDK session machinery already supports resume + injected
-instructions (`strix/core/runner.py`, `resume_instruction`).
+### 8.4 Splitting the image (the ~1-hour build) — ✅ implemented
 
-### 8.4 Splitting the image (the ~1-hour build)
+Why the old single-image build was slow, from the pre-split `containers/Dockerfile`:
 
-Why the current build is slow, from `containers/Dockerfile`:
-
-- `apt-get upgrade -y` on `kalilinux/kali-rolling` changes on *every* build (rolling
-  distro), invalidating every layer below it. `KALI_TAG` is pinned in name only —
-  it's set to `latest`, not a digest.
-- Unpinned downloads: gitleaks and websocat are resolved via the GitHub API
-  `latest` release at build time; npm uses `@latest` in several places; pipx installs
-  are unpinned. Any upstream release busts the cache and makes builds
+- `apt-get upgrade -y` on `kalilinux/kali-rolling` changed on *every* build (rolling
+  distro), invalidating every layer below it. `KALI_TAG` was pinned in name only —
+  it was set to `latest`, not a digest.
+- Unpinned downloads: gitleaks and websocat were resolved via the GitHub API
+  `latest` release at build time; npm used `@latest` in several places; pipx installs
+  were unpinned; the git-cloned tools (testssl.sh, tplmap, smuggler, jwt_tool, …)
+  tracked upstream HEAD. Any upstream release busted the cache and made builds
   non-reproducible.
 - Heavy blobs, all in one image: Ghidra (~300 MB), CodeQL (~200 MB), SecLists, AWS
   CLI, kubectl, Chromium, radare2, afl++, qemu-user-static, hashcat, plus a 300 MB+
@@ -544,10 +568,59 @@ Why the current build is slow, from `containers/Dockerfile`:
 - 13 `go install` compiles in the builder stage, 8 pipx envs, 9 npm global packages,
   6 git clones.
 
-Three options, in increasing ambition:
+What was done (option A + B's hygiene):
 
-**A. Layered images, built on demand (recommended).**
+**Layered images.** `containers/base/Dockerfile` is the foundation (Kali core, CA +
+NSS trust store, Caido, parse helpers, entrypoint, web-generalist tooling); five thin
+variants sit on top of it, each a small delta built with `FROM wowbagger-base`:
 
+```
+containers/
+├── base/Dockerfile          →  ghcr.io/<owner>/wowbagger-base
+│                               (also published as the legacy `wowbagger` name)
+└── variants/
+    ├── re/Dockerfile        →  wowbagger-re       (Ghidra, CodeQL, radare2,
+    │                                             debuggers, qemu-user-static,
+    │                                             AFL++, binwalk, py3.13 pwntools+angr venv)
+    ├── cloud/Dockerfile     →  wowbagger-cloud    (AWS CLI, kubectl, Pacu, ScoutSuite)
+    ├── browser/Dockerfile   →  wowbagger-browser  (Chromium + agent-browser)
+    ├── protocol/Dockerfile  →  wowbagger-protocol (grpcurl, websocat, mosquitto,
+    │                                             redis-tools, swaks, ldap-utils)
+    └── static/Dockerfile    →  wowbagger-static   (semgrep, bandit, trivy, trufflehog,
+                                                   gitleaks, govulncheck, ast-grep +
+                                                   tree-sitter parsers)
+```
+
+A variant cold build is minutes, not an hour; only the base rebuilds when its apt /
+tool set changes.
+
+**Build hygiene (applied to every layer).**
+
+- The Kali base is pinned to a **digest** (`KALI_DIGEST` ARG at the top of the base
+  Dockerfile); `apt-get upgrade` is gone — the pinned digest *is* the OS state.
+- Every unpinned download is now an ARG: all 11 go modules, gitleaks, websocat,
+  kubectl (was `stable.txt`), trivy, uv, the npm `@latest` packages, the pipx
+  installs, the pip venv pins, and the git-cloned tools (clones are `--branch
+  <sha-or-tag>`; SecLists is pinned to a release tag).
+- Heavy immutable blobs (Ghidra/CodeQL live in the re variant; SecLists and the
+  venvs sit at the bottom of the base) so tool tweaks above them don't invalidate
+  them; BuildKit cache mounts for the Go module cache and pip/npm caches keep even
+  version-bump rebuilds fast.
+
+**Specialist → image resolution.** `specialists.json` entries carry an optional
+`image` field (bare variant name or full ref); `engage orchestrate` resolves each
+specialist's image before its chain (web-generalist specialists default to the
+browser variant, `binary`→re, `cloud`→cloud, `protocol`→protocol, `static`→static,
+anything else stays on the base). If a resolved variant image isn't present locally
+but the base is, engage falls back to the base and says so. `engage build`
+(`--for <specialists>… | --all | --base-only`, `--pull-base`, `--registry`) builds
+what an orchestration will need locally; CI builds and pushes the base (plus the
+legacy `wowbagger` alias) and all five variants with GHA layer caching.
+
+The original audit listed three options (A: layered images; B: single image +
+build hygiene; C: lazy tool install). **A was implemented, with B's hygiene
+applied to every layer.** Options B and C remain available fallbacks if image
+sprawl ever becomes a problem:
 ```
 wowbagger-base        Kali + apt core + CA + entrypoint + *-parse + Caido
                       + web-generalist tools (nmap, sqlmap, nuclei, ffuf, httpx,
@@ -576,24 +649,15 @@ wowbagger-base        Kali + apt core + CA + entrypoint + *-parse + Caido
   hits a missing tool (mitigated: the agent can `pip install` / `apt-get` in the
   sandbox as it does today, and the base covers the common path).
 
-**B. Single image + build hygiene (if image sprawl is undesirable).**
+**B. Single image + build hygiene** — now largely absorbed: the hygiene items
+(digest pin, no `apt-get upgrade`, pinned downloads, blob ordering, BuildKit
+cache mounts) are applied to the base image itself, so even a monolithic
+rebuild is far cheaper than the old ~1 hour.
 
-- Pin the base to a digest; drop `apt-get upgrade` (or gate it behind an explicit
-  base-refresh step).
-- Pin every `@latest` / GitHub-API-`latest` (gitleaks, websocat, npm, pipx).
-- Move the big immutable blobs (Ghidra, CodeQL, SecLists, venvs) to the *bottom* of
-  the file so tool tweaks above them don't invalidate them.
-- Add BuildKit cache mounts for `go mod`, pip, and npm caches for local builds (CI
-  already caches; local rebuilds currently don't).
-- Expected: ~30–40 min cold → ~10 min warm-local, still one monolith.
-
-**C. One base image + lazy tool install (middle ground).**
-
-Keep a single slim base image; a `toolkit` helper in the entrypoint installs the
-specialist's toolset on first use from a pre-fetched cache volume (wheels/tarballs
-mounted read-only from the host, so installs are offline and fast). First use costs
-minutes; no image proliferation; worst UX of the three because the first specialist
-of each kind pays the install inside the run.
+**C. Lazy tool install** — still open as a future optimization: a `toolkit`
+helper installing a specialist's toolset on first use from a pre-fetched cache
+volume. Would reduce image count at the cost of first-use latency inside the
+run; revisit if variant pull/management overhead ever bites.
 
 Recommendation: **A, with B's hygiene applied to every layer regardless.**
 
@@ -607,17 +671,18 @@ Recommendation: **A, with B's hygiene applied to every layer regardless.**
   next round's container early. With §8.3 this becomes "pre-adopt/reset ahead of
   time" and hides most of the remaining dead time.
 - **Persist Caido request logs across runs** (export to the engagement dir at
-  teardown) — even without §8.3 this gives auditors and later specialists the
-  explorer's actual traffic.
+  teardown) — §8.3's project reuse already hands the *live* history to later runs;
+  an exported log gives it to humans and to runs on other machines.
 - **`engage run --resume`:** today a failed round aborts the whole chain with no way
   to continue; orchestrate has `chain-state.json` resume but plain `run` doesn't.
   Record per-round state and let a failed/interrupted chain pick up from the last
-  completed round.
+  completed round. (§8.3's abort-keeps-container behavior already makes a manual
+  retry cheap: the next `engage run` adopts the abandoned container.)
 - **Surface the overhead in `engage watch`:** add a phase-timing panel (container up,
   Caido ready, preflight done, first turn) per run. Making the dead time visible is
   what makes all of the above tunable.
 - **Smoke-test loops** (§1.4) inherit every benefit from §8.3 — continuation loops
-  currently pay the full cold start again.
+  now adopt loop 1's container instead of paying the full cold start again.
 - **BountyBench adapter** (`evals/src/wowbagger_evals/bountybench.py`) flows through
   the same `strix` invocation, so all of the above apply to benchmark runs too;
   benchmark variance from per-run cold starts is a real measurement artifact worth

@@ -1,16 +1,15 @@
-name: Build & Push Docker Image
+name: Build & Push Docker Images
 
 on:
   push:
     branches: [main]
     tags: ['v*']
     paths:
-      - 'containers/Dockerfile'
       - 'containers/**'
   workflow_dispatch:
     inputs:
       push:
-        description: 'Push image to GHCR'
+        description: 'Push images to GHCR'
         type: boolean
         default: true
 
@@ -21,18 +20,43 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      OWNER: ${{ github.repository_owner }}
+      # The base image is also published under the legacy `wowbagger` name so
+      # existing setups (STRIX_IMAGE defaults, smoke tests) keep working.
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux/amd64]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
 
+      # `github.event_name` / `github.event.inputs.*` are user-influenced, so
+      # they go through env vars rather than direct template expansion in run:
+      # scripts (zizmor template-injection / Semgrep run-shell-injection).
+      - name: Compute push flag
+        id: pushflag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_INPUT: ${{ github.event.inputs.push }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ] \
+             && [ "$PUSH_INPUT" != "false" ]; then
+            echo "value=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # 81 cols: pinned SHA exceeds the 80-col limit (zizmor unpinned-uses)
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
 
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
+        if: ${{ steps.pushflag.outputs.value == 'true' }}
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -40,25 +64,116 @@ jobs:
 
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051
         with:
-          images: ghcr.io/${{ github.repository_owner }}/wowbagger
+          images: ghcr.io/${{ env.OWNER }}/wowbagger-base
           tags: |
             type=ref,event=branch
             type=ref,event=tag
             type=sha,prefix=sha-,format=short
             type=raw,value=latest,enable={{is_default_branch}}
 
-      - name: Build image
-        uses: docker/build-push-action@v6
-        id: build
+      - name: Build base image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
           context: .
-          file: containers/Dockerfile
-          push: ${{ github.event_name != 'pull_request' && (github.event.inputs.push != 'false') }}
+          file: containers/base/Dockerfile
+          push: ${{ steps.pushflag.outputs.value == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          platforms: linux/amd64
+          platforms: ${{ matrix.platform }}
 
+      # Also publish the base under the legacy `wowbagger` name (same layers,
+      # second tag only — no rebuild).
+      - name: Tag base as legacy wowbagger
+        if: ${{ steps.pushflag.outputs.value == 'true' }}
+        shell: bash
+        env:
+          META_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -eu
+          for tag in $META_TAGS; do
+            short="${tag##*/}"
+            legacy="ghcr.io/${OWNER}/wowbagger:${short#sha-}"
+            docker tag "$tag" "$legacy"
+            docker push "$legacy"
+          done
+
+      # Thin variant layers on top of the freshly built base. Each is a small
+      # delta (minutes, not an hour); the GHA cache keeps them fast.
+      - name: Build variant images (re)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          file: containers/variants/re/Dockerfile
+          push: ${{ steps.pushflag.outputs.value == 'true' }}
+          build-args: |
+            BASE_IMAGE=ghcr.io/${{ env.OWNER }}/wowbagger-base
+          tags: |
+            ghcr.io/${{ env.OWNER }}/wowbagger-re:latest
+            ghcr.io/${{ env.OWNER }}/wowbagger-re:sha-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          platforms: ${{ matrix.platform }}
+
+      - name: Build variant images (cloud)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          file: containers/variants/cloud/Dockerfile
+          push: ${{ steps.pushflag.outputs.value == 'true' }}
+          build-args: |
+            BASE_IMAGE=ghcr.io/${{ env.OWNER }}/wowbagger-base
+          tags: |
+            ghcr.io/${{ env.OWNER }}/wowbagger-cloud:latest
+            ghcr.io/${{ env.OWNER }}/wowbagger-cloud:sha-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          platforms: ${{ matrix.platform }}
+
+      - name: Build variant images (browser)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          file: containers/variants/browser/Dockerfile
+          push: ${{ steps.pushflag.outputs.value == 'true' }}
+          build-args: |
+            BASE_IMAGE=ghcr.io/${{ env.OWNER }}/wowbagger-base
+          tags: |
+            ghcr.io/${{ env.OWNER }}/wowbagger-browser:latest
+            ghcr.io/${{ env.OWNER }}/wowbagger-browser:sha-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          platforms: ${{ matrix.platform }}
+
+      - name: Build variant images (protocol)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          file: containers/variants/protocol/Dockerfile
+          push: ${{ steps.pushflag.outputs.value == 'true' }}
+          build-args: |
+            BASE_IMAGE=ghcr.io/${{ env.OWNER }}/wowbagger-base
+          tags: |
+            ghcr.io/${{ env.OWNER }}/wowbagger-protocol:latest
+            ghcr.io/${{ env.OWNER }}/wowbagger-protocol:sha-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          platforms: ${{ matrix.platform }}
+
+      - name: Build variant images (static)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          file: containers/variants/static/Dockerfile
+          push: ${{ steps.pushflag.outputs.value == 'true' }}
+          build-args: |
+            BASE_IMAGE=ghcr.io/${{ env.OWNER }}/wowbagger-base
+          tags: |
+            ghcr.io/${{ env.OWNER }}/wowbagger-static:latest
+            ghcr.io/${{ env.OWNER }}/wowbagger-static:sha-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          platforms: ${{ matrix.platform }}

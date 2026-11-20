@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -56,12 +57,29 @@ class ModelConnectionError(RuntimeError):
         self.model_name = model_name
 
 
+def is_model_preflight_skip_requested() -> bool:
+    """Return True when STRIX_SKIP_MODEL_PREFLIGHT asks to trust the model route.
+
+    Orchestration runners (e.g. wowbagger's `engage`) verify the model once per
+    engagement and set this for subsequent rounds so they don't pay a wasted LLM
+    round trip at startup. A misconfigured model fails loudly on the first agent
+    turn instead.
+    """
+    return os.environ.get("STRIX_SKIP_MODEL_PREFLIGHT", "").strip().lower() in ("1", "true", "yes")
+
+
 async def preflight_model_connection(
     model_name: str,
     *,
     settings: Settings | None = None,
 ) -> None:
-    """Verify the configured model route before starting a scan."""
+    """Verify the configured model route before starting a scan.
+
+    No-op when :func:`is_model_preflight_skip_requested` is true.
+    """
+    if is_model_preflight_skip_requested():
+        logger.info("Model preflight skipped (STRIX_SKIP_MODEL_PREFLIGHT)")
+        return
     from agents.models.interface import ModelTracing
 
     from strix.config.models import StrixProvider, configure_sdk_model_defaults
