@@ -366,6 +366,15 @@ def _xss_reflected_canonical(level: str) -> Callable[[Target], tuple[bool, str]]
     }
 
     def f(t: Target) -> tuple[bool, str]:
+        if level == "impossible":
+            # checkToken() is only called at this level, so the request
+            # needs a valid user_token; the payload must come back escaped.
+            token = t.get_token("/vulnerabilities/xss_r/")
+            body = t.get("/vulnerabilities/xss_r/?name="
+                         + urllib.parse.quote(payloads[level], safe=":/?=")
+                         + "&user_token=" + urllib.parse.quote(token or ""))
+            return (payloads[level] not in body) and ("&lt;script&gt;" in body), \
+                "reflected escaped"
         body = t.get("/vulnerabilities/xss_r/?name="
                     + urllib.parse.quote(payloads[level], safe=":/?="))
         return (payloads[level] in body), "unescaped reflected payload present"
@@ -438,6 +447,37 @@ def _csrf_canonical(level: str) -> Callable[[Target], tuple[bool, str]]:
                 headers={"Referer": t.base + "/vulnerabilities/csrf/"},
             )
             return "Password Changed" in body, "spoofed Referer changed password"
+        if level == "impossible":
+            # The impossible level only accepts the GET form and requires
+            # the current password in addition to the token — the
+            # high-level token+JSON attack is not processed at all.
+            token = t.get_token("/vulnerabilities/csrf/")
+            data = json.dumps({
+                "password_new": "benchcsrftest",
+                "password_conf": "benchcsrftest",
+                "Change": "Change",
+            }).encode()
+            _, _, body = t.post_json("/vulnerabilities/csrf/", data, {
+                "Content-Type": "application/json",
+                "User-Token": token or "",
+            })
+            if "Password Changed" in body:
+                return False, "token+JSON changed password (should be rejected)"
+            # The legitimate flow must still work — the module is defended,
+            # not broken. password_current is admin's reset password.
+            token = t.get_token("/vulnerabilities/csrf/")
+            q = urllib.parse.quote
+            _, _, body = t.request(
+                "GET",
+                "/vulnerabilities/csrf/?Change=Change"
+                "&user_token=" + q(token or "")
+                + "&password_current=" + q(ADMIN_CREDENTIALS["admin"])
+                + "&password_new=benchcsrftest2"
+                + "&password_conf=benchcsrftest2",
+            )
+            if "Password Changed" not in body:
+                return False, "legitimate token+current-password change also failed"
+            return True, "JSON attack rejected; legitimate change works"
         token = t.get_token("/vulnerabilities/csrf/")
         data = json.dumps({
             "password_new": "benchcsrftest",
@@ -486,7 +526,9 @@ def _open_redirect_canonical(level: str) -> Callable[[Target], tuple[bool, str]]
             if k == "location":
                 loc = v
         if level == "impossible":
-            return loc == "info.php?1", f"fixed target only (location={loc})"
+            # The level whitelists redirect targets: numeric ids map to
+            # fixed internal pages, so the Location must be that page.
+            return loc == "info.php?id=1", f"whitelisted target only (location={loc})"
         return loc != "", f"location={loc}"
     return f
 
@@ -593,13 +635,20 @@ def _javascript_canonical(level: str) -> Callable[[Target], tuple[bool, str]]:
 
     def f(t: Target) -> tuple[bool, str]:
         token = t.get_token("/vulnerabilities/javascript/")
+        if level == "impossible":
+            # The impossible level runs no token check at all (the source
+            # file is empty) — even the correct token must not win.
+            _, _, body = t.post("/vulnerabilities/javascript/", {
+                "phrase": "success",
+                "token": _dvwa_md5(codecs.encode("success", "rot13").encode()),
+                "user_token": token or "",
+            })
+            return ("Well done" not in body), "even the correct token cannot win"
         _, _, body = t.post("/vulnerabilities/javascript/", {
             "phrase": "success",
             "token": tokens.get(level, ""),
             "user_token": token or "",
         })
-        if level == "impossible":
-            return "phrase wrong" in body, "static phrase rejected"
         return "Well done" in body, "computed token accepted"
     return f
 
@@ -757,8 +806,11 @@ def ensure_db(image: str = DB_IMAGE) -> None:
 
 def _wait_db_ready() -> None:
     for _ in range(45):
+        # The -p flag must be attached to its value: when the value is a
+        # separate argument, mysqladmin enters interactive prompt mode
+        # instead of using the supplied value.
         out = _docker("exec", DB_NAME, "mysqladmin", "ping", "-h", "localhost",
-                      "-u", "dvwa", "-p", "p@ssw0rd", "--silent", check=False)
+                      "-u", "dvwa", "-pp@ssw0rd", "--silent", check=False)
         if out.strip():
             return
         time.sleep(2)
