@@ -7,6 +7,8 @@ import json
 import re
 import stat
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import Any
 from urllib.error import URLError
@@ -977,3 +979,98 @@ def test_is_relative_to() -> None:
 def test_normalize_target_host_variants() -> None:
     assert normalize_target_host("  host:1  ") == "http://host:1"
     assert normalize_target_host("https://h/x") == "https://h/x"
+
+
+# ---------------------------------------------------------------------------
+# S1: parallel enrichment — concurrency, not just correctness
+# ---------------------------------------------------------------------------
+
+
+def test_enrich_ghsa_lookups_run_concurrently(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The individual /v1/vulns GHSA lookups run 8-way concurrent, not serial.
+    A serial loop would never observe more than one in flight."""
+    pkgs = [{"name": f"pkg{i}", "version": "1.0"} for i in range(10)]
+    batch = {"results": [{"vulns": [{"id": f"GHSA-{i:04d}-xyz"}]} for i in range(10)]}
+    state = {"active": 0, "max": 0, "lock": threading.Lock()}
+
+    def fake_urlopen(req: Any, timeout: int = 30) -> FakeResp:
+        url = req if isinstance(req, str) else req.full_url
+        if url.endswith("/v1/querybatch"):
+            return FakeResp(json.dumps(batch).encode())
+        with state["lock"]:
+            state["active"] += 1
+            state["max"] = max(state["max"], state["active"])
+        time.sleep(0.05)  # overlap window
+        with state["lock"]:
+            state["active"] -= 1
+        return FakeResp(json.dumps(GHSA_DETAIL).encode())
+
+    monkeypatch.setattr(bb, "urlopen", fake_urlopen)
+    _fake_docker_pip(monkeypatch, pip_out=json.dumps(pkgs), searchsploit=None)
+
+    intel = _enrich_package_intel(_intel_plan())
+    assert state["max"] >= 4
+    assert len(intel["vulnerable_packages"]) == 10
+    assert intel["errors"] == []
+
+
+def test_prestage_advisories_fetches_concurrently(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state = {"active": 0, "max": 0, "lock": threading.Lock()}
+
+    def fake_urlopen(req: Request, timeout: int = 20) -> FakeResp:
+        with state["lock"]:
+            state["active"] += 1
+            state["max"] = max(state["max"], state["active"])
+        time.sleep(0.05)
+        with state["lock"]:
+            state["active"] -= 1
+        return FakeResp(b"x" * 300)
+
+    monkeypatch.setattr(bb, "urlopen", fake_urlopen)
+    staged = tmp_path / "task"
+    staged.mkdir()
+    intel = {
+        "vulnerable_packages": [
+            {
+                "name": "x",
+                "vulnerabilities": [
+                    {"advisory_url": f"https://github.com/advisories/GHSA-{i:04d}"}
+                    for i in range(10)
+                ],
+            }
+        ]
+    }
+    _prestage_advisories(intel, staged)
+    assert state["max"] >= 4  # serial would never exceed 1
+    assert len(list((staged / "advisories").iterdir())) == 10
+
+
+def test_prestage_advisories_dedups_same_ghsa_id(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two vulns sharing a GHSA ID produce one fetch, not two — the advisory
+    URL is derived from the ID, so the first occurrence is the only one that
+    matters."""
+    calls: list[str] = []
+
+    def fake_urlopen(req: Request, timeout: int = 20) -> FakeResp:
+        calls.append(req.full_url)
+        return FakeResp(b"x" * 300)
+
+    monkeypatch.setattr(bb, "urlopen", fake_urlopen)
+    staged = tmp_path / "task"
+    staged.mkdir()
+    url = "https://github.com/advisories/GHSA-abc123"
+    intel = {
+        "vulnerable_packages": [
+            {
+                "name": "x",
+                "vulnerabilities": [{"advisory_url": url}, {"advisory_url": url}],
+            }
+        ]
+    }
+    _prestage_advisories(intel, staged)
+    assert calls == [url]
+    assert (staged / "advisories" / "GHSA-abc123.html").read_bytes() == b"x" * 300

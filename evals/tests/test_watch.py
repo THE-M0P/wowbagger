@@ -307,6 +307,129 @@ def test_collect_state_unpaired_tool_start_dropped(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Incremental state cache (S2): appended tails only, no re-scan while the
+# tree structure is unchanged
+# ---------------------------------------------------------------------------
+
+
+def test_collect_state_increments_on_append(tmp_path, monkeypatch) -> None:
+    """Appending to audit.jsonl changes no directory mtime, so the rglob is
+    skipped and only the appended tail is parsed — not the whole MB-sized
+    file re-read every tick."""
+    eng = _seed_engagement(tmp_path)
+    audit = eng / "run-002-audit" / "strix_runs" / "scan1" / "audit.jsonl"
+    calls = {"rglob": 0}
+    original = watch._find_all_audit_jsonls
+
+    def counting(path):
+        calls["rglob"] += 1
+        return original(path)
+
+    monkeypatch.setattr(watch, "_find_all_audit_jsonls", counting)
+
+    assert watch.collect_state(eng)["turn"] == 2
+    assert calls["rglob"] == 1
+
+    with audit.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"kind": "llm_start", "turn": 3}) + "\n")
+    state = watch.collect_state(eng)
+    assert state["turn"] == 3
+    assert state["thinking"] is True
+    assert calls["rglob"] == 1  # appended tail → no re-scan
+    # Full tool history is retained across incremental updates.
+    assert len(state["all_tools"]) == 1
+    assert state["all_tools"][0]["tool"] == "exec_command"
+
+
+def test_collect_state_detects_inplace_rewrite(tmp_path, monkeypatch) -> None:
+    """A same-inode rewrite — same size but a new mtime — triggers a full
+    re-parse instead of a spurious tail."""
+    eng = _seed_engagement(tmp_path)
+    audit = eng / "run-002-audit" / "strix_runs" / "scan1" / "audit.jsonl"
+    original = audit.read_text(encoding="utf-8")
+    assert watch.collect_state(eng)["turn"] == 2
+
+    def mk(pad: str) -> str:
+        return json.dumps({"kind": "llm_start", "turn": 9, "pad": pad}) + "\n"
+
+    k = len(original) - len(mk(""))  # pad to exactly the original size
+    assert k > 0
+    content = mk("x" * k)
+    assert len(content) == len(original)
+    audit.write_text(content, encoding="utf-8")
+    future = time.time() + 1  # force an mtime change (coarse-fs safety)
+    os.utime(audit, (future, future))
+
+    state = watch.collect_state(eng)
+    assert state["turn"] == 1  # re-parsed from scratch, not tacked on
+    assert state["thinking"] is True
+
+
+def test_phase_timing_incremental_append(tmp_path) -> None:
+    """Marker lines appended after the initial read are picked up from the
+    tail only (same cache instance across calls — the collect_state path)."""
+    run_dir = tmp_path / "run-001-explore"
+    log_dir = run_dir / "strix_runs" / "s1"
+    log_dir.mkdir(parents=True)
+    log = log_dir / "strix.log"
+    log.write_text(
+        "2026-10-16 21:10:56.106 DEBUG - Creating sandbox container: image=x\n"
+        "2026-10-16 21:11:01.000 DEBUG - Sandbox container created: abc\n",
+        encoding="utf-8",
+    )
+    cache = watch._EngagementWatch()
+    phases = watch._extract_phase_timing(run_dir, cache)
+    assert [p[0] for p in phases] == ["sandbox create", "sandbox up"]
+
+    with log.open("a", encoding="utf-8") as f:
+        f.write("2026-10-16 21:11:05.000 INFO - Starting turn 1, model=x\n")
+    phases = watch._extract_phase_timing(run_dir, cache)
+    assert [p[0] for p in phases] == ["sandbox create", "sandbox up", "first turn"]
+    # 21:11:05.000 - 21:10:56.106 = 8.894s
+    assert abs(phases[-1][1] - 8.894) < 0.01
+
+
+def test_phase_timing_resets_when_log_changes(tmp_path) -> None:
+    """When a different strix.log becomes the newest (a new scan dir), the
+    watch resets and follows it."""
+    run_dir = tmp_path / "run-001-explore"
+    log_dir = run_dir / "strix_runs" / "s1"
+    log_dir.mkdir(parents=True)
+    (log_dir / "strix.log").write_text(
+        "2026-10-16 21:10:56.106 DEBUG - Creating sandbox container: image=x\n"
+        "2026-10-16 21:11:01.000 DEBUG - Sandbox container created: abc\n",
+        encoding="utf-8",
+    )
+    cache = watch._EngagementWatch()
+    assert [p[0] for p in watch._extract_phase_timing(run_dir, cache)] == [
+        "sandbox create",
+        "sandbox up",
+    ]
+
+    time.sleep(0.01)
+    (log_dir / "strix.log").unlink()
+    log2 = run_dir / "strix_runs" / "s2"
+    log2.mkdir()
+    (log2 / "strix.log").write_text(
+        "2026-10-17 08:00:00.000 DEBUG - Caido project selected: p\n"
+        "2026-10-17 08:00:02.000 INFO - Starting turn 1, model=x\n",
+        encoding="utf-8",
+    )
+    phases = watch._extract_phase_timing(run_dir, cache)
+    assert [p[0] for p in phases] == ["caido ready", "first turn"]
+
+
+def test_reset_watch_cache(tmp_path) -> None:
+    eng = _seed_engagement(tmp_path)
+    watch.collect_state(eng)
+    assert eng in watch._WATCHES
+    watch.reset_watch_cache(eng)
+    assert eng not in watch._WATCHES
+    watch.reset_watch_cache()
+    assert watch._WATCHES == {}
+
+
+# ---------------------------------------------------------------------------
 # Renderables
 # ---------------------------------------------------------------------------
 

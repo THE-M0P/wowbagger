@@ -13,6 +13,7 @@ import argparse
 import contextlib
 import json
 import re
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -143,25 +144,280 @@ _PHASE_MARKERS: list[tuple[str, str]] = [
 _LOG_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+)")
 
 
-def _extract_phase_timing(run_dir: Path) -> list[tuple[str, float]]:
-    """Extract per-run phase timings from strix.log as (label, seconds since first marker).
+# ---------------------------------------------------------------------------
+# Incremental state cache
+#
+# collect_state() runs every 2 seconds, and the engagement tree only ever
+# grows: new run dirs appear, and the active audit.jsonl / strix.log keep
+# appending (audit.jsonl reaches MBs over a 120-turn run — re-reading and
+# re-parsing it whole on every tick is O(n²) over the run). The cache below
+# keeps per-file (inode, size, mtime) state and parses only appended tails.
+# The directory walk (rglob) is skipped entirely while a cheap structural
+# fingerprint shows the tree is unchanged.
+# ---------------------------------------------------------------------------
 
-    This is what makes the dead time visible (§8.5): how long the container
-    took to come up, how long Caido bootstrap ran, and when the first LLM
-    turn actually started. Returns an empty list when the log is absent or
-    carries fewer than two recognizable markers.
+_MAX_BOUNDARY_LINE = 2000  # larger last-line disables the continuity check
+
+
+@dataclass
+class _AuditWatch:
+    """Incremental parse state for one appending audit.jsonl."""
+
+    inode: int | None = None
+    mtime_ns: int | None = None
+    offset: int = 0  # bytes consumed (end of last complete line)
+    last_line_bytes: bytes | None = None  # raw last complete line, ≤2000 bytes
+    turn: int = 0
+    cur_turn: int = 0
+    max_turns: int | None = None
+    scan_start_ts: str | None = None
+    scan_start_seen: bool = False
+    context_pressure: float = 0.0
+    compactions: int = 0
+    last_kind: str | None = None
+    pending_tool: dict[str, Any] | None = None
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class _LogWatch:
+    """Incremental marker scan for one appending strix.log (phase timing)."""
+
+    path: Path | None = None
+    inode: int | None = None
+    offset: int = 0
+    t0: datetime | None = None
+    hit_count: int = 0
+    first_hits: dict[str, datetime] = field(default_factory=dict)
+
+
+@dataclass
+class _EngagementWatch:
+    fingerprint: tuple | None = None
+    audit_files: list[Path] = field(default_factory=list)
+    sarif_paths: list[Path] = field(default_factory=list)
+    audits: dict[Path, _AuditWatch] = field(default_factory=dict)
+    log_watch: _LogWatch = field(default_factory=_LogWatch)
+    report_key: tuple | None = None
+    report_counts: dict[str, int] | None = None
+    sarif_counts: dict[Path, tuple] = field(default_factory=dict)
+
+
+_WATCHES: dict[Path, _EngagementWatch] = {}
+
+
+def reset_watch_cache(engagement_dir: Path | None = None) -> None:
+    """Drop cached state — for one engagement dir, or all of it."""
+    if engagement_dir is None:
+        _WATCHES.clear()
+    else:
+        _WATCHES.pop(engagement_dir, None)
+
+
+def _get_watch(engagement_dir: Path) -> _EngagementWatch:
+    w = _WATCHES.get(engagement_dir)
+    if w is None:
+        w = _WATCHES[engagement_dir] = _EngagementWatch()
+    return w
+
+
+def _tree_fingerprint(engagement_dir: Path) -> tuple:
+    """Cheap structural fingerprint: three levels of (name, mtime, size) stats.
+
+    Appending to a file only changes that file's own stat — the parent
+    directory's mtime is untouched — so a growing audit.jsonl does NOT
+    invalidate the fingerprint. What does: new/deleted entries at levels 1-2
+    (a new run dir, a new scan dir) or entries added to a strix_runs/ dir
+    (level 3 — e.g. the first audit.jsonl of a run). While the fingerprint
+    is stable, collect_state reuses the cached file lists and only stats the
+    known files to detect growth.
     """
-    candidates = sorted(
-        (p for p in run_dir.glob("strix_runs/*/strix.log") if p.is_file()),
-        key=lambda p: p.stat().st_mtime,
-    )
-    if not candidates:
-        return []
+    fp: list = []
     try:
-        text = candidates[-1].read_text(encoding="utf-8", errors="replace")
+        entries = sorted(engagement_dir.iterdir(), key=lambda p: p.name)
     except OSError:
-        return []
-    hits: list[tuple[str, datetime]] = []
+        return (f"missing:{engagement_dir}",)
+    for e in entries:
+        try:
+            st = e.stat()
+        except OSError:
+            continue
+        fp.append((e.name, st.st_mtime_ns, st.st_size))
+        if not e.is_dir():
+            continue
+        try:
+            children = sorted(e.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for c in children:
+            try:
+                cst = c.stat()
+            except OSError:
+                continue
+            fp.append((c.name, cst.st_mtime_ns, cst.st_size))
+            if c.name != "strix_runs":
+                continue
+            try:
+                subs = sorted(c.iterdir(), key=lambda p: p.name)
+            except OSError:
+                continue
+            for s in subs:
+                try:
+                    sst = s.stat()
+                except OSError:
+                    continue
+                fp.append((s.name, sst.st_mtime_ns, sst.st_size))
+    return tuple(fp)
+
+
+def _consume_events(w: _AuditWatch, events: list[dict[str, Any]]) -> None:
+    """Fold events into the watch's counters.
+
+    Same semantics as the original full-scan in collect_state, but stateful:
+    safe to call with only the newly appended events, because every derived
+    value (turn counts, pressure, compactions, tool pairing, last kind) is a
+    running aggregate over the file's event order.
+    """
+    for e in events:
+        k = e.get("kind")
+        if k == "llm_start":
+            w.turn += 1
+            w.cur_turn = e.get("turn", w.cur_turn + 1)
+        elif k == "llm_end":
+            w.context_pressure = e.get("input_context_pressure", 0.0)
+        elif k == "scan_start":
+            if not w.scan_start_seen:
+                w.scan_start_seen = True
+                w.max_turns = e.get("max_turns")
+                w.scan_start_ts = e.get("ts")
+        elif k == "context_compaction_skip" and e.get("reason") == "no_summary_room":
+            w.compactions += 1
+        elif k == "tool_start":
+            w.pending_tool = {
+                "turn": w.cur_turn,
+                "tool": e.get("tool", "?"),
+                "input": e.get("input_preview", {}).get("text", ""),
+                "output": None,
+                "duration_ms": None,
+            }
+        elif k == "tool_end" and w.pending_tool is not None:
+            w.pending_tool["output"] = e.get("output_preview", {}).get("text", "")
+            w.pending_tool["duration_ms"] = e.get("duration_ms")
+            w.tool_calls.append(w.pending_tool)
+            w.pending_tool = None
+        w.last_kind = k
+
+
+def _audit_full_parse(w: _AuditWatch, path: Path) -> None:
+    """Reset the watch and consume the whole file from the start."""
+    try:
+        st = path.stat()
+        with path.open("rb") as f:
+            raw = f.read()
+    except OSError:
+        return
+    w.inode, w.mtime_ns = st.st_ino, st.st_mtime_ns
+    nl = raw.rfind(b"\n")
+    complete = raw[: nl + 1] if nl >= 0 else b""
+    w.offset = len(complete)
+    w.turn = w.cur_turn = 0
+    w.max_turns = None
+    w.scan_start_ts = None
+    w.scan_start_seen = False
+    w.context_pressure = 0.0
+    w.compactions = 0
+    w.last_kind = None
+    w.pending_tool = None
+    w.tool_calls.clear()
+    events: list[dict[str, Any]] = []
+    last_line: bytes | None = None
+    for line in complete.split(b"\n"):
+        line = line.strip()
+        if not line:
+            continue
+        last_line = line
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    w.last_line_bytes = last_line if (last_line is not None and len(last_line) <= _MAX_BOUNDARY_LINE) else None
+    _consume_events(w, events)
+
+
+def _audit_boundary_matches(path: Path, offset: int, last_line: bytes) -> bool:
+    """True when the file's bytes ending at ``offset`` still spell last_line.
+
+    Append continuity check: an in-place rewrite that keeps the inode but
+    grows the file would otherwise be parsed as a spurious tail.
+    """
+    try:
+        with path.open("rb") as f:
+            f.seek(offset - len(last_line))
+            return f.read(len(last_line)) == last_line
+    except (OSError, ValueError):
+        return False
+
+
+def _audit_watch_refresh(w: _AuditWatch, path: Path) -> None:
+    """Sync the watch with its file.
+
+    Appended tail → parse only the new complete lines. Same size with a new
+    mtime (in-place rewrite) or a shrunken/new inode → full re-parse. An
+    incomplete trailing line is left unconsumed until the file grows past it.
+    """
+    if w.inode is None:
+        _audit_full_parse(w, path)
+        return
+    try:
+        st = path.stat()
+    except OSError:
+        return
+    if (
+        st.st_ino != w.inode
+        or st.st_size < w.offset
+        or (st.st_size == w.offset and st.st_mtime_ns != (w.mtime_ns or -1))
+    ):
+        _audit_full_parse(w, path)
+        return
+    if st.st_size == w.offset:
+        return  # unchanged
+    if w.last_line_bytes is not None and not _audit_boundary_matches(
+        path, w.offset, w.last_line_bytes
+    ):
+        _audit_full_parse(w, path)
+        return
+    try:
+        with path.open("rb") as f:
+            f.seek(w.offset)
+            chunk = f.read()
+    except OSError:
+        return
+    nl = chunk.rfind(b"\n")
+    if nl < 0:
+        return  # only an incomplete trailing line so far
+    complete = chunk[: nl + 1]
+    events: list[dict[str, Any]] = []
+    last_line: bytes | None = None
+    for line in complete.split(b"\n"):
+        line = line.strip()
+        if not line:
+            continue
+        last_line = line
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    w.offset += len(complete)
+    w.mtime_ns = st.st_mtime_ns
+    if last_line is not None:
+        w.last_line_bytes = (
+            last_line if len(last_line) <= _MAX_BOUNDARY_LINE else None
+        )
+    _consume_events(w, events)
+
+
+def _log_consume_lines(w: _LogWatch, text: str) -> None:
+    """Scan log lines for phase markers, keeping first occurrences only."""
     for line in text.splitlines():
         m = _LOG_TS_RE.match(line)
         if not m:
@@ -172,16 +428,90 @@ def _extract_phase_timing(run_dir: Path) -> list[tuple[str, float]]:
             continue
         for label, pattern in _PHASE_MARKERS:
             if re.search(pattern, line):
-                hits.append((label, ts))
+                w.hit_count += 1
+                if w.t0 is None:
+                    w.t0 = ts
+                if label not in w.first_hits:
+                    w.first_hits[label] = ts
                 break
-    if len(hits) < 2:
+
+
+def _log_full_parse(w: _LogWatch, path: Path) -> None:
+    """Reset the log watch and consume the whole file from the start."""
+    try:
+        st = path.stat()
+        with path.open("rb") as f:
+            raw = f.read()
+    except OSError:
+        return
+    w.path, w.inode, w.offset = path, st.st_ino, len(raw)
+    w.t0 = None
+    w.hit_count = 0
+    w.first_hits.clear()
+    nl = raw.rfind(b"\n")
+    complete = raw[: nl + 1] if nl >= 0 else b""
+    _log_consume_lines(w, complete.decode("utf-8", errors="replace"))
+
+
+def _log_watch_refresh(w: _LogWatch, path: Path) -> None:
+    """Parse only the appended tail of strix.log (markers are first-occurrence)."""
+    if w.inode is None:
+        _log_full_parse(w, path)
+        return
+    try:
+        st = path.stat()
+    except OSError:
+        return
+    if st.st_ino != w.inode or st.st_size < w.offset:
+        _log_full_parse(w, path)
+        return
+    if st.st_size == w.offset:
+        return
+    try:
+        with path.open("rb") as f:
+            f.seek(w.offset)
+            chunk = f.read()
+    except OSError:
+        return
+    nl = chunk.rfind(b"\n")
+    if nl < 0:
+        return  # only an incomplete trailing line so far
+    complete = chunk[: nl + 1]
+    w.offset += len(complete)
+    _log_consume_lines(w, complete.decode("utf-8", errors="replace"))
+
+
+def _extract_phase_timing(
+    run_dir: Path, cache: _EngagementWatch | None = None
+) -> list[tuple[str, float]]:
+    """Extract per-run phase timings from strix.log as (label, seconds since first marker).
+
+    This is what makes the dead time visible (§8.5): how long the container
+    took to come up, how long Caido bootstrap ran, and when the first LLM
+    turn actually started. Returns an empty list when the log is absent or
+    carries fewer than two recognizable markers.
+
+    With a cache, the log is parsed incrementally (appended tail only); a
+    caller without one gets a one-shot full parse, as before.
+    """
+    candidates = sorted(
+        (p for p in run_dir.glob("strix_runs/*/strix.log") if p.is_file()),
+        key=lambda p: p.stat().st_mtime,
+    )
+    if not candidates:
         return []
-    t0 = hits[0][1]
-    seen: dict[str, float] = {}
-    for label, ts in hits:
-        if label not in seen:
-            seen[label] = (ts - t0).total_seconds()
-    return list(seen.items())
+    current = candidates[-1]
+    if cache is None:
+        cache = _EngagementWatch()  # one-shot: no cross-call state
+    w = cache.log_watch
+    if w.path != current or w.inode is None:
+        _log_full_parse(w, current)
+    else:
+        _log_watch_refresh(w, current)
+    if w.hit_count < 2 or w.t0 is None:
+        return []
+    t0 = w.t0
+    return [(label, (ts - t0).total_seconds()) for label, ts in w.first_hits.items()]
 
 
 def collect_state(engagement_dir: Path) -> dict[str, Any]:
@@ -215,21 +545,71 @@ def collect_state(engagement_dir: Path) -> dict[str, Any]:
         except ValueError:
             pass
 
-    report_counts = _count_findings_from_report(engagement_dir)
+    cache = _get_watch(engagement_dir)
+
+    # Re-discover files only when the tree structure changed; otherwise reuse
+    # the cached lists and let the per-file watches detect growth. (The
+    # fingerprint is cheap — a bounded three-level stat walk, not an rglob.)
+    fingerprint = _tree_fingerprint(engagement_dir)
+    if fingerprint != cache.fingerprint:
+        cache.fingerprint = fingerprint
+        cache.audit_files = _find_all_audit_jsonls(engagement_dir)
+        cache.sarif_paths = _find_all_findings_sarifs(engagement_dir)
+        live = set(cache.audit_files)
+        cache.audits = {p: a for p, a in cache.audits.items() if p in live}
+        live_sarif = set(cache.sarif_paths)
+        cache.sarif_counts = {
+            p: c for p, c in cache.sarif_counts.items() if p in live_sarif
+        }
+    audit_files = cache.audit_files
+
+    # Findings: prefer the master report (cached by stat), else the sarifs
+    # (cached per path, only re-read when the file actually changed).
+    report = engagement_dir / "master-report.md"
+    report_counts: dict[str, int] | None = None
+    if report.is_file():
+        rkey: tuple | None = None
+        with contextlib.suppress(OSError):
+            rst = report.stat()
+            rkey = (rst.st_ino, rst.st_size, rst.st_mtime_ns)
+        if rkey is not None and cache.report_key == rkey and cache.report_counts is not None:
+            report_counts = cache.report_counts
+        else:
+            report_counts = _count_findings_from_report(engagement_dir)
+            cache.report_key = rkey
+            cache.report_counts = report_counts
+    else:
+        cache.report_key = None
+        cache.report_counts = None
+
     if report_counts is not None:
         state["findings"] = report_counts
     else:
-        sarifs = _find_all_findings_sarifs(engagement_dir)
-        state["findings"] = _count_findings(sarifs)
+        findings = {"confirmed": 0, "anomaly": 0, "lead": 0}
+        for p in cache.sarif_paths:
+            pkey: tuple | None = None
+            with contextlib.suppress(OSError):
+                pst = p.stat()
+                pkey = (pst.st_ino, pst.st_size, pst.st_mtime_ns)
+            if pkey is None:
+                continue
+            cached = cache.sarif_counts.get(p)
+            if cached is not None and cached[0] == pkey:
+                counts = cached[1]
+            else:
+                counts = _count_findings([p])
+                cache.sarif_counts[p] = (pkey, counts)
+            for k in findings:
+                findings[k] += counts.get(k, 0)
+        state["findings"] = findings
 
-    audit_files = _find_all_audit_jsonls(engagement_dir)
     if not audit_files:
         return state
 
     current_audit = audit_files[-1]
     run_dir = current_audit.parent.parent.parent
     state["current_run"] = str(run_dir.name)
-    state["phase_timing"] = _extract_phase_timing(run_dir)
+    state["phase_timing"] = _extract_phase_timing(run_dir, cache)
 
     profile_files = list(run_dir.glob("*-profile.md"))
     if profile_files:
@@ -252,63 +632,29 @@ def collect_state(engagement_dir: Path) -> dict[str, Any]:
         )
         state["specialist_round"] = max(1, explore_dirs - last_exhausted_run)
 
-    events = _read_jsonl(current_audit)
-    if not events:
-        return state
+    # Parse only the appended tail of the audit log (full re-parse when the
+    # file was replaced/rewritten — see _audit_watch_refresh).
+    aw = cache.audits.get(current_audit)
+    if aw is None:
+        aw = cache.audits[current_audit] = _AuditWatch()
+    _audit_watch_refresh(aw, current_audit)
 
-    llm_starts = [e for e in events if e.get("kind") == "llm_start"]
-    llm_ends   = [e for e in events if e.get("kind") == "llm_end"]
-    state["turn"] = len(llm_starts)
-
-    scan_start = next((e for e in events if e.get("kind") == "scan_start"), None)
-    if scan_start:
-        state["max_turns"] = scan_start.get("max_turns")
-        if not started_at_str:
-            ts = scan_start.get("ts")
-            if ts:
-                try:
-                    start = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-                    state["elapsed"] = int((datetime.now(UTC) - start).total_seconds())
-                except ValueError:
-                    pass
-
-    if llm_ends:
-        state["context_pressure"] = llm_ends[-1].get("input_context_pressure", 0.0)
-
-    state["compactions"] = sum(
-        1 for e in events
-        if e.get("kind") == "context_compaction_skip"
-        and e.get("reason") == "no_summary_room"
-    )
-
-    last_event = events[-1]
-    if last_event.get("kind") == "llm_start":
+    state["turn"] = aw.turn
+    if aw.scan_start_seen:
+        state["max_turns"] = aw.max_turns
+        if not started_at_str and aw.scan_start_ts:
+            try:
+                start = datetime.fromisoformat(str(aw.scan_start_ts).replace("Z", "+00:00"))
+                state["elapsed"] = int((datetime.now(UTC) - start).total_seconds())
+            except ValueError:
+                pass
+    state["context_pressure"] = aw.context_pressure
+    state["compactions"] = aw.compactions
+    if aw.last_kind == "llm_start":
         state["thinking"] = True
-    elif last_event.get("kind") == "scan_end":
+    elif aw.last_kind == "scan_end":
         state["status"] = "done"
-
-    tool_calls: list[dict[str, Any]] = []
-    cur_turn = 0
-    pending: dict[str, Any] | None = None
-    for e in events:
-        k = e.get("kind")
-        if k == "llm_start":
-            cur_turn = e.get("turn", cur_turn + 1)
-        elif k == "tool_start":
-            pending = {
-                "turn": cur_turn,
-                "tool": e.get("tool", "?"),
-                "input": e.get("input_preview", {}).get("text", ""),
-                "output": None,
-                "duration_ms": None,
-            }
-        elif k == "tool_end" and pending is not None:
-            pending["output"] = e.get("output_preview", {}).get("text", "")
-            pending["duration_ms"] = e.get("duration_ms")
-            tool_calls.append(pending)
-            pending = None
-
-    state["all_tools"] = tool_calls  # full history, no cap
+    state["all_tools"] = aw.tool_calls
     return state
 
 

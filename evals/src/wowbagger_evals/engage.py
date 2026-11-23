@@ -781,6 +781,7 @@ def _prewarm_next_round(
     engagement_dir: Path,
     staged: Path,
     specialist_pack: Path,
+    done: threading.Event | None = None,
 ) -> None:
     """Speculative pre-warm (§8.5): stage the next round's workspace early.
 
@@ -796,6 +797,10 @@ def _prewarm_next_round(
     run staged inline while this thread was away, the counter has moved past
     the value captured at start, so the wipe is skipped and no stale marker is
     left for the following round to consume.
+
+    Sets ``done`` (when given) on exit — success, skip, or failure — so the
+    chain loop can wait for completion deterministically instead of guessing
+    with a fixed join timeout (see _join_prewarm).
     """
     try:
         my_gen = _read_stage_gen(staged)
@@ -817,6 +822,9 @@ def _prewarm_next_round(
             _log("pre-warm: run staged meanwhile — marker dropped")
     except Exception as exc:  # noqa: BLE001 — best-effort pre-warm
         _log(f"pre-warm: staging failed ({exc}) — next round will stage inline")
+    finally:
+        if done is not None:
+            done.set()
 
 
 def _start_prewarm(
@@ -826,9 +834,15 @@ def _start_prewarm(
     common_kwargs: dict[str, Any],
     specialist_pack: Path,
 ) -> threading.Thread | None:
-    """Launch the speculative pre-warm thread (persistent-sandbox mode only)."""
+    """Launch the speculative pre-warm thread (persistent-sandbox mode only).
+
+    The thread exposes its completion via ``t.prewarm_done`` so the chain
+    loop can wait for it deterministically instead of racing a fixed timeout
+    (see _join_prewarm).
+    """
     if not common_kwargs.get("session_key"):
         return None
+    done = threading.Event()
     t = threading.Thread(
         target=_prewarm_next_round,
         kwargs={
@@ -836,11 +850,34 @@ def _start_prewarm(
             "engagement_dir": engagement_dir,
             "staged": _live_staged_path(engagement_dir, common_kwargs),
             "specialist_pack": specialist_pack,
+            "done": done,
         },
         daemon=True,
     )
+    t.prewarm_done = done  # type: ignore[attr-defined]
     t.start()
     return t
+
+
+def _join_prewarm(t: threading.Thread, budget: float = 60.0) -> bool:
+    """Wait for a pre-warm thread — observably, not by a fixed guess.
+
+    ``t.prewarm_done`` is set when the thread finishes (staged, skipped, or
+    failed). It is already set in the common case — the pre-warm completes
+    while the round's audit is still running, because its wait loop is keyed
+    on the manifest going terminal — so this returns without waiting at all.
+    Otherwise it blocks up to ``budget`` seconds; a straggler past the budget
+    is safe to outlive the wait (the staging-generation token makes it skip
+    the wipe and drop a stale marker), so the chain proceeds instead of
+    blocking on a slow disk.
+
+    Returns True when the thread had finished.
+    """
+    done: threading.Event | None = getattr(t, "prewarm_done", None)
+    if done is not None:
+        return done.wait(budget)
+    t.join(budget)
+    return not t.is_alive()
 
 
 def _three_way_merge(base: str, ours: str, theirs: str) -> str:
@@ -1033,13 +1070,13 @@ def _record_dry_round(
 
 
 # ---------------------------------------------------------------------------
-# Whitebox mode: source code + running container
+# Run execution (shared by whitebox and target mode)
 # ---------------------------------------------------------------------------
 
-def _build_and_run_whitebox(
+def _run_strix(
     run_dir: Path,
     *,
-    codebase_dir: Path,
+    mode: str,
     target_url: str,
     instructions_file: Path,
     engagement_dir: Path,
@@ -1048,8 +1085,17 @@ def _build_and_run_whitebox(
     max_turns: int,
     audit_mode: bool,
     common_kwargs: dict[str, Any],
+    codebase_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Stage workspace, run strix with source+target, and collect artifacts for one whitebox run."""
+    """Stage workspace, run strix, and collect artifacts for one engage run.
+
+    The single implementation shared by whitebox (source code + running
+    container) and target (URL-only) modes — they differ only in the
+    codebase target in argv and the adapter/mode labels (plus the
+    codebase_dir field) in the plan. One copy means a fix (staging, pre-warm
+    marker handling, soft-exit logic, artifact collection) lands in both
+    modes instead of drifting between the two.
+    """
     if run_dir.exists() and any(run_dir.iterdir()):
         kind = "audit" if audit_mode else "explore"
         raise EngageError(
@@ -1103,17 +1149,23 @@ def _build_and_run_whitebox(
         profile_sources = [specialist_pack / "profiles" / "engagement-explore.md"]
     write_audit_profile(profile_file, profile_sources)
 
-    # strix argv: URL + codebase (mounted in sandbox) + staged engagement workspace
+    # strix argv: URL, the codebase target (whitebox only), then the staged
+    # engagement workspace.
     argv: list[str] = [
         str(strix),
         "-n",
         "--target", target_url,
-        "--target", str(codebase_dir),
-        "--target", str(staged_engagement),
-        "--instruction-file", str(staged_instructions),
-        "--scan-mode", common_kwargs.get("scan_mode") or "standard",
-        "--max-turns", str(max_turns),
     ]
+    if codebase_dir is not None:
+        argv.extend(["--target", str(codebase_dir)])
+    argv.extend(
+        [
+            "--target", str(staged_engagement),
+            "--instruction-file", str(staged_instructions),
+            "--scan-mode", common_kwargs.get("scan_mode") or "standard",
+            "--max-turns", str(max_turns),
+        ]
+    )
 
     strix_env: dict[str, str] = {
         "STRIX_TELEMETRY": "0",
@@ -1160,25 +1212,30 @@ def _build_and_run_whitebox(
         strix_env["SEARXNG_URL"] = v
 
     plan: dict[str, Any] = {
-        "adapter": "whitebox-engage",
-        "mode": "whitebox",
+        "adapter": f"{mode}-engage",
+        "mode": mode,
         "audit_mode": audit_mode,
-        "codebase_dir": str(codebase_dir),
-        "target_url": target_url,
-        "engagement_dir": str(engagement_dir),
-        "staged_engagement_dir": str(staged_engagement),
-        "instruction_file": str(staged_instructions),
-        "manifest_file": str(run_dir / "manifest.json"),
-        "artifacts_dir": str(artifacts_dir),
-        "strix": str(strix),
-        "strix_argv": argv,
-        "strix_env": strix_env,
-        "strix_run_dir_hint": str(run_dir / "strix_runs"),
-        "max_turns": max_turns,
-        "specialist_pack": str(specialist_pack),
-        "status": "planned",
-        "created_at": now_iso(),
     }
+    if codebase_dir is not None:
+        plan["codebase_dir"] = str(codebase_dir)
+    plan.update(
+        {
+            "target_url": target_url,
+            "engagement_dir": str(engagement_dir),
+            "staged_engagement_dir": str(staged_engagement),
+            "instruction_file": str(staged_instructions),
+            "manifest_file": str(run_dir / "manifest.json"),
+            "artifacts_dir": str(artifacts_dir),
+            "strix": str(strix),
+            "strix_argv": argv,
+            "strix_env": strix_env,
+            "strix_run_dir_hint": str(run_dir / "strix_runs"),
+            "max_turns": max_turns,
+            "specialist_pack": str(specialist_pack),
+            "status": "planned",
+            "created_at": now_iso(),
+        }
+    )
     _write_manifest(run_dir / "manifest.json", plan)
 
     env = os.environ.copy()
@@ -1212,6 +1269,35 @@ def _build_and_run_whitebox(
     return plan
 
 
+def _build_and_run_whitebox(
+    run_dir: Path,
+    *,
+    codebase_dir: Path,
+    target_url: str,
+    instructions_file: Path,
+    engagement_dir: Path,
+    specialist_pack: Path,
+    strix: Path,
+    max_turns: int,
+    audit_mode: bool,
+    common_kwargs: dict[str, Any],
+) -> dict[str, Any]:
+    """Stage workspace, run strix with source+target, and collect artifacts for one whitebox run."""
+    return _run_strix(
+        run_dir,
+        mode="whitebox",
+        target_url=target_url,
+        instructions_file=instructions_file,
+        engagement_dir=engagement_dir,
+        specialist_pack=specialist_pack,
+        strix=strix,
+        max_turns=max_turns,
+        audit_mode=audit_mode,
+        common_kwargs=common_kwargs,
+        codebase_dir=codebase_dir,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Target mode: black-box, URL-only, no codebase
 # ---------------------------------------------------------------------------
@@ -1229,168 +1315,19 @@ def _build_and_run_target(
     common_kwargs: dict[str, Any],
 ) -> dict[str, Any]:
     """Stage workspace, run strix, and collect artifacts for one target run."""
-    if run_dir.exists() and any(run_dir.iterdir()):
-        kind = "audit" if audit_mode else "explore"
-        raise EngageError(
-            f"{kind} dir already exists: {run_dir} — delete it or resume from a later round"
-        )
 
-    run_dir.mkdir(parents=True, exist_ok=True)
-    if common_kwargs.get("session_key"):
-        # Persistent mode: stable staging path so the adopted container's bind
-        # mount keeps pointing at the live engagement copy across rounds.
-        # Parallel chains namespace the live dir per specialist.
-        staged_engagement = _live_staged_path(engagement_dir, common_kwargs)
-        staged_engagement.mkdir(parents=True, exist_ok=True)
-    else:
-        staged_engagement = run_dir / "workspace" / "engagement"
-    artifacts_dir = run_dir / "artifacts"
-    artifacts_dir.mkdir(parents=True, exist_ok=True)
-
-    # Speculative pre-warm (§8.5): consume the .staged-ahead marker when the
-    # previous round's pre-warm thread already staged this workspace; else
-    # stage the engagement dir (master-report, run-additions) inline. Bumping
-    # the staging generation keeps a straggler pre-warm from wiping mid-run.
-    prewarmed_marker = staged_engagement / ".staged-ahead"
-    if prewarmed_marker.is_file():
-        prewarmed_marker.unlink()
-        if common_kwargs.get("session_key"):
-            _bump_stage_gen(staged_engagement)
-    elif common_kwargs.get("session_key"):
-        _stage_live_workspace(
-            engagement_dir, staged_engagement, specialist_pack, audit_mode=audit_mode
-        )
-        _bump_stage_gen(staged_engagement)
-    else:
-        stage_engagement(
-            engagement_dir,
-            staged_engagement,
-            audit_mode=audit_mode,
-            specialist_pack=specialist_pack,
-        )
-
-    # Stage instructions.md into run dir and workspace
-    staged_instructions = run_dir / "instructions.md"
-    shutil.copy2(instructions_file, staged_instructions)
-    shutil.copy2(instructions_file, staged_engagement / "instructions.md")
-
-    # Build and write the agent profile
-    if audit_mode:
-        profile_file = run_dir / "audit-verify-profile.md"
-        profile_sources = [specialist_pack / "profiles" / "audit-verify.md"]
-    else:
-        profile_file = run_dir / "engagement-explorer-profile.md"
-        profile_sources = [specialist_pack / "profiles" / "engagement-explore.md"]
-    write_audit_profile(profile_file, profile_sources)
-
-    # strix argv — target URL + engagement workspace only, no codebase
-    argv: list[str] = [
-        str(strix),
-        "-n",
-        "--target", target_url,
-        "--target", str(staged_engagement),
-        "--instruction-file", str(staged_instructions),
-        "--scan-mode", common_kwargs.get("scan_mode") or "standard",
-        "--max-turns", str(max_turns),
-    ]
-
-    # strix env
-    strix_env: dict[str, str] = {
-        "STRIX_TELEMETRY": "0",
-        "SCARF_NO_ANALYTICS": "true",
-        "DO_NOT_TRACK": "1",
-        "OPENAI_AGENTS_DISABLE_TRACING": "1",
-        "OPENAI_AGENTS_TRACE_INCLUDE_SENSITIVE_DATA": "0",
-        "STRIX_COMPACT_ROOT_PROMPT_FILE": str(profile_file),
-        "STRIX_HOME": str(_STRIX_HOME),
-    }
-    if v := common_kwargs.get("session_key"):
-        strix_env["STRIX_SESSION_KEY"] = v
-    if common_kwargs.get("reuse_caido_project"):
-        strix_env["STRIX_CAIDO_REUSE_PROJECT"] = "1"
-    if v := common_kwargs.get("sandbox_network"):
-        strix_env["STRIX_DOCKER_SANDBOX_NETWORK"] = v
-        if target_hostname := urlparse(target_url).hostname:
-            strix_env["STRIX_SANDBOX_NO_PROXY_EXTRA"] = target_hostname
-    if v := common_kwargs.get("sandbox_image"):
-        strix_env["STRIX_IMAGE"] = v
-    if v := common_kwargs.get("llm"):
-        strix_env["STRIX_LLM"] = v
-    if v := common_kwargs.get("llm_api_base"):
-        strix_env["LLM_API_BASE"] = v
-    if v := common_kwargs.get("llm_api_key"):
-        strix_env["LLM_API_KEY"] = v
-    if v := common_kwargs.get("context_window"):
-        strix_env["STRIX_CONTEXT_WINDOW_TOKENS"] = str(v)
-    if v := common_kwargs.get("wrap_up_at_pressure"):
-        strix_env["STRIX_CONTEXT_WRAP_UP_PRESSURE"] = str(v)
-    if common_kwargs.get("skip_model_preflight"):
-        strix_env["STRIX_SKIP_MODEL_PREFLIGHT"] = "1"
-    if common_kwargs.get("disable_streaming"):
-        strix_env["LLM_DISABLE_STREAMING"] = "1"
-    if inject_headers := common_kwargs.get("inject_headers"):
-        strix_env["STRIX_INJECT_HEADERS"] = ",".join(inject_headers)
-    if block_hosts := common_kwargs.get("block_hosts"):
-        strix_env["STRIX_BLOCK_HOSTS"] = ",".join(block_hosts)
-    if _NUCLEI_TEMPLATES_DIR.is_dir():
-        strix_env["STRIX_NUCLEI_TEMPLATES_HOST_PATH"] = str(_NUCLEI_TEMPLATES_DIR)
-    if v := os.environ.get("TAVILY_API_KEY"):
-        strix_env["TAVILY_API_KEY"] = v
-    if v := os.environ.get("SEARXNG_URL"):
-        strix_env["SEARXNG_URL"] = v
-
-    plan: dict[str, Any] = {
-        "adapter": "target-engage",
-        "mode": "target",
-        "audit_mode": audit_mode,
-        "target_url": target_url,
-        "engagement_dir": str(engagement_dir),
-        "staged_engagement_dir": str(staged_engagement),
-        "instruction_file": str(staged_instructions),
-        "manifest_file": str(run_dir / "manifest.json"),
-        "artifacts_dir": str(artifacts_dir),
-        "strix": str(strix),
-        "strix_argv": argv,
-        "strix_env": strix_env,
-        "strix_run_dir_hint": str(run_dir / "strix_runs"),
-        "max_turns": max_turns,
-        "specialist_pack": str(specialist_pack),
-        "status": "planned",
-        "created_at": now_iso(),
-    }
-    _write_manifest(run_dir / "manifest.json", plan)
-
-    # Execute strix — write output directly to log files so tail -f works during the run
-    env = os.environ.copy()
-    env.update(strix_env)
-    stdout_log = run_dir / "strix.stdout.log"
-    stderr_log = run_dir / "strix.stderr.log"
-    started = now_iso()
-    try:
-        with open(stdout_log, "w", encoding="utf-8") as out_f, \
-             open(stderr_log, "w", encoding="utf-8") as err_f:
-            result = subprocess.run(argv, cwd=run_dir, env=env, stdout=out_f, stderr=err_f, check=False)
-    except OSError as exc:
-        raise EngageError(f"could not open strix logs in {run_dir}: {exc}") from exc
-    completed = now_iso()
-
-    # Make strix_runs readable (written by root-owned container on non-Linux)
-    _fixup_strix_runs_permissions(run_dir / "strix_runs")
-
-    # rc=1 with "Max turns" in stdout is turn-limit exhaustion, not a hard failure
-    stdout_text = stdout_log.read_text(encoding="utf-8", errors="replace")
-    soft_exit = result.returncode in {0, 2} or (
-        result.returncode == 1 and "Max turns" in stdout_text
+    return _run_strix(
+        run_dir,
+        mode="target",
+        target_url=target_url,
+        instructions_file=instructions_file,
+        engagement_dir=engagement_dir,
+        specialist_pack=specialist_pack,
+        strix=strix,
+        max_turns=max_turns,
+        audit_mode=audit_mode,
+        common_kwargs=common_kwargs,
     )
-    plan.update({
-        "status": "completed" if soft_exit else "failed",
-        "strix_returncode": result.returncode,
-        "started_at": started,
-        "completed_at": completed,
-    })
-    collect_engagement_artifacts(plan)
-    _write_manifest(run_dir / "manifest.json", plan)
-    return plan
 
 
 # ---------------------------------------------------------------------------
@@ -1591,8 +1528,10 @@ def run_chain(args: argparse.Namespace) -> int:
 
         # Collect the previous iteration's pre-warm (it stages the live
         # workspace for this round; the run below consumes the marker).
+        # Completion is observable via the thread's event, so we only wait
+        # when the pre-warm actually still has work left to do.
         if prewarm_thread is not None:
-            prewarm_thread.join(timeout=10)
+            _join_prewarm(prewarm_thread)
             prewarm_thread = None
 
         # ── Resume: retry the interrupted round's audit ─────────────────────
@@ -1739,12 +1678,12 @@ def run_chain(args: argparse.Namespace) -> int:
             _log(msg)
             _notify("Engage — chain saturated", msg, notify)
             if prewarm_thread is not None:
-                prewarm_thread.join(timeout=10)
+                _join_prewarm(prewarm_thread)
             _teardown_sandbox(session_key, engagement_dir)
             return 0
 
     if prewarm_thread is not None:
-        prewarm_thread.join(timeout=10)
+        _join_prewarm(prewarm_thread)
     msg = (
         f"chain complete — {max_rounds} round(s) finished  "
         f"engagement: {engagement_dir.name}"

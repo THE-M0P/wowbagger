@@ -729,3 +729,144 @@ def test_bountybench_plan_carries_session_key(env, monkeypatch):
     expected = engage._session_key_for(eng)
     assert plan["strix_env"]["STRIX_SESSION_KEY"] == expected
     assert plan["strix_env"]["STRIX_CAIDO_REUSE_PROJECT"] == "1"
+
+
+# ---------------------------------------------------------------------------
+# S3: whitebox/target share one run implementation
+# ---------------------------------------------------------------------------
+
+
+def test_run_strix_wrappers_differ_only_in_codebase_and_labels(
+    env, monkeypatch, capsys
+):
+    """_build_and_run_whitebox / _build_and_run_target are thin wrappers over
+    _run_strix: same staging/execution/artifact logic, with the codebase
+    target only in the whitebox argv, and the adapter/mode labels (plus the
+    codebase_dir field) as the only plan differences."""
+    eng = env["engagement"]
+    eng.mkdir(parents=True)
+    (eng / "master-report.md").write_text("# Master\n")
+    codebase = env["pack"].parent / "codebase"
+    codebase.mkdir()
+    (codebase / "app.py").write_text("print('x')\n")
+
+    argvs: list[list[str]] = []
+
+    def fake_run(argv, **kw):
+        argvs.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(engage.subprocess, "run", fake_run)
+
+    wb = engage._build_and_run_whitebox(
+        run_dir=eng / "run-001-explore",
+        codebase_dir=codebase,
+        target_url="http://example.com",
+        instructions_file=env["instructions"],
+        engagement_dir=eng,
+        specialist_pack=env["pack"],
+        strix=env["fake"],
+        max_turns=5,
+        audit_mode=False,
+        common_kwargs={},
+    )
+    assert wb["adapter"] == "whitebox-engage"
+    assert wb["mode"] == "whitebox"
+    assert wb["codebase_dir"] == str(codebase)
+    assert wb["status"] == "completed"
+    argv = argvs[0]
+    # URL, codebase, then the staged engagement workspace.
+    assert argv[2:4] == ["--target", "http://example.com"]
+    assert argv[4:6] == ["--target", str(codebase)]
+    assert argv[6:8] == ["--target", str(wb["staged_engagement_dir"])]
+
+    tt = engage._build_and_run_target(
+        run_dir=eng / "run-002-explore",
+        target_url="http://example.com",
+        instructions_file=env["instructions"],
+        engagement_dir=eng,
+        specialist_pack=env["pack"],
+        strix=env["fake"],
+        max_turns=5,
+        audit_mode=False,
+        common_kwargs={},
+    )
+    assert tt["adapter"] == "target-engage"
+    assert tt["mode"] == "target"
+    assert "codebase_dir" not in tt
+    argv = argvs[1]
+    # No codebase target in target mode.
+    assert argv[2:4] == ["--target", "http://example.com"]
+    assert argv[4:6] == ["--target", str(tt["staged_engagement_dir"])]
+
+
+# ---------------------------------------------------------------------------
+# S4: deterministic pre-warm join (completion is observable, not guessed)
+# ---------------------------------------------------------------------------
+
+
+def test_prewarm_thread_sets_done_event(env):
+    """The pre-warm thread sets its completion event on exit, so the chain
+    loop can wait for it observably."""
+    eng = env["engagement"]
+    eng.mkdir(parents=True)
+    (eng / "master-report.md").write_text("# Master\n")
+    wait_dir = eng / "run-001-audit"
+    _write_manifest(wait_dir, "completed", audit_mode=True)  # already terminal
+    prewarm = engage._start_prewarm(
+        wait_dir=wait_dir,
+        engagement_dir=eng,
+        common_kwargs={"session_key": "wb-x"},
+        specialist_pack=env["pack"],
+    )
+    assert prewarm is not None
+    assert prewarm.prewarm_done.wait(timeout=10)  # type: ignore[attr-defined]
+    assert (eng / "live" / "engagement" / ".staged-ahead").is_file()
+
+
+def test_join_prewarm_immediate_when_done():
+    """Completion event already set (the common case — the pre-warm finishes
+    while the audit still runs) → no waiting at all."""
+    ev = threading.Event()
+    ev.set()
+    t = threading.Thread(target=lambda: None)
+    t.prewarm_done = ev  # type: ignore[attr-defined]
+    t.start()
+    t.join()
+    started = time.monotonic()
+    assert engage._join_prewarm(t) is True
+    assert time.monotonic() - started < 1
+
+
+def test_join_prewarm_waits_for_completion():
+    ev = threading.Event()
+
+    def worker():
+        time.sleep(0.3)
+        ev.set()
+
+    t = threading.Thread(target=worker)
+    t.prewarm_done = ev  # type: ignore[attr-defined]
+    t.start()
+    assert engage._join_prewarm(t, budget=5) is True
+    t.join()
+
+
+def test_join_prewarm_budget_expiry():
+    """A straggler past the budget is abandoned — safe, because the
+    staging-generation token makes it skip the wipe and drop a stale marker."""
+    ev = threading.Event()
+
+    def worker():
+        ev.wait(10)
+        ev.set()
+
+    t = threading.Thread(target=worker)
+    t.prewarm_done = ev  # type: ignore[attr-defined]
+    t.start()
+    time.sleep(0.1)
+    started = time.monotonic()
+    assert engage._join_prewarm(t, budget=0.5) is False
+    assert time.monotonic() - started < 2
+    ev.set()
+    t.join()

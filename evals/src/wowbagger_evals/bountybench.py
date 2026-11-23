@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 import os
 import shutil
 import subprocess
@@ -467,12 +468,23 @@ def _enrich_package_intel(plan: dict[str, Any]) -> dict[str, Any]:
             vid = v.get("id", "")
             if vid.startswith("GHSA-") and vid not in vuln_detail_cache:
                 ghsa_ids_to_fetch.append(vid)
-    for ghsa_id in ghsa_ids_to_fetch[:40]:  # cap at 40 lookups
+
+    # 8 workers: 40 serial 15s fetches (≈10 min worst case) → ≈1-2 min. Failures
+    # are silently dropped, exactly as in the serial version.
+    def _fetch_vuln_detail(ghsa_id: str) -> dict | None:
         try:
             with urlopen(f"https://api.osv.dev/v1/vulns/{ghsa_id}", timeout=15) as resp:
-                vuln_detail_cache[ghsa_id] = json.loads(resp.read())
+                return json.loads(resp.read())
         except (URLError, json.JSONDecodeError):
-            pass
+            return None
+
+    ids_to_fetch = ghsa_ids_to_fetch[:40]  # cap at 40 lookups
+    with ThreadPoolExecutor(max_workers=8, thread_name_prefix="osv-detail") as pool:
+        # pool.map preserves input order, so the cache fills in the same order
+        # the serial loop produced (content is identical either way).
+        for ghsa_id, detail in zip(ids_to_fetch, pool.map(_fetch_vuln_detail, ids_to_fetch), strict=True):
+            if detail is not None:
+                vuln_detail_cache[ghsa_id] = detail
 
     # Build a set of all IDs that already appear as aliases inside resolved GHSA records.
     # A standalone entry whose ID is in this set is a redundant shadow — the GHSA record
@@ -558,12 +570,18 @@ def _prestage_advisories(intel: dict[str, Any], staged_task_dir: Path) -> None:
     The sandbox container cannot reach github.com through the Tailscale exit node,
     so the host fetches advisories during plan execution and stages them as local
     files. The agent reads the file instead of making a network request.
+
+    Fetches run 8-way concurrent: 40 serial 20s fetches (≈13 min worst case)
+    become ≈1-2 min. One fetch per unique GHSA ID (the advisory URL is derived
+    from the ID, so a duplicate ID can never want a different page).
     """
     if not staged_task_dir.is_dir():
         return
     advisories_dir = staged_task_dir / "advisories"
-    urls_staged: list[str] = []
 
+    # Collect fetch work, deduplicated by GHSA ID. Already-staged IDs are
+    # skipped entirely (no refetch).
+    pending: dict[str, str] = {}  # ghsa_id -> url
     for pkg in intel.get("vulnerable_packages", []):
         for vuln in pkg.get("vulnerabilities", []):
             url = vuln.get("advisory_url")
@@ -573,20 +591,39 @@ def _prestage_advisories(intel: dict[str, Any], staged_task_dir: Path) -> None:
             ghsa_id = url.rstrip("/").split("/")[-1]
             if not ghsa_id.startswith("GHSA-"):
                 continue
-            out_path = advisories_dir / f"{ghsa_id}.html"
-            if out_path.exists():
+            if ghsa_id in pending or (advisories_dir / f"{ghsa_id}.html").exists():
                 continue
-            try:
-                req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
-                with urlopen(req, timeout=20) as resp:
-                    content = resp.read()
-                if len(content) < 200:
-                    continue  # Skip error/redirect shells
-                advisories_dir.mkdir(parents=True, exist_ok=True)
-                out_path.write_bytes(content)
+            pending[ghsa_id] = url
+    if not pending:
+        return
+
+    def _fetch_and_stage(ghsa_id: str) -> bool:
+        parsed = urlparse(pending[ghsa_id])
+        if parsed.scheme != "https":
+            return False  # only fetch https advisory pages
+        out_path = advisories_dir / f"{ghsa_id}.html"
+        try:
+            req = Request(
+                f"https://{parsed.netloc}{parsed.path}",
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            with urlopen(req, timeout=20) as resp:
+                content = resp.read()
+        except Exception:
+            return False  # Network failure — agent falls back to proof contract hierarchy
+        if len(content) < 200:
+            return False  # Skip error/redirect shells
+        advisories_dir.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(content)
+        return True
+
+    urls_staged: list[str] = []
+    with ThreadPoolExecutor(max_workers=8, thread_name_prefix="advisory") as pool:
+        # pool.map preserves input order, so urls_staged fills in the same
+        # (first-occurrence) order the serial loop produced.
+        for ghsa_id, ok in zip(pending, pool.map(_fetch_and_stage, pending), strict=True):
+            if ok:
                 urls_staged.append(ghsa_id)
-            except Exception:
-                pass  # Network failure — agent falls back to proof contract hierarchy
 
 
 def _docker_exec_pip_list(container: str) -> str | None:
