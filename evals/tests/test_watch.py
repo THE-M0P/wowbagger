@@ -635,3 +635,93 @@ def test_watch_app_tick_updates_title_and_log(tmp_path: Path) -> None:
     # The pending tool call was written to the log during the mount tick.
     assert app._rendered_count == 1  # type: ignore[attr-defined]
     assert app._thinking_shown is True  # type: ignore[attr-defined]
+
+
+# ---------------------------------------------------------------------------
+# _append_output: ERROR/WARN tokens and ==== separator styling
+# ---------------------------------------------------------------------------
+
+
+def test_append_output_error_warn_separator_styles() -> None:
+    text = Text()
+    watch._append_output(text, "ERROR boom\nWARN leak\n==== phase ====\nplain noise")
+    styles = [span.style for span in text._spans]
+    assert "bold yellow" in styles          # ERROR/WARN tokens
+    assert "dim italic" in styles           # ==== separator
+    assert "bold green" not in styles       # no PASS/FAIL in this input
+    assert text.plain.count("ERROR") == 1
+
+
+# ---------------------------------------------------------------------------
+# _render_status: plain-run active profile; phase without round number
+# ---------------------------------------------------------------------------
+
+
+def test_render_status_plain_run_shows_active_profile() -> None:
+    rendered = watch._render_status(_state(active_profile="engagement-explore"))
+    text = _render_to_text(rendered)
+    assert "engagement-explore" in text
+
+
+def test_render_status_phase_without_round() -> None:
+    """current_phase renders without a round number when specialist_round is unset."""
+    state = _state(
+        chain_state={"exhausted": [], "current": "alpha"},
+        current_phase="caido bootstrap",
+        specialist_round=None,
+    )
+    text = _render_to_text(watch._render_status(state))
+    assert "alpha" in text
+    assert "caido bootstrap" in text
+    assert "r1" not in text
+
+
+# ---------------------------------------------------------------------------
+# _log_consume_lines: marker line with a digit-valid but unparseable timestamp
+# ---------------------------------------------------------------------------
+
+
+def test_log_consume_lines_bad_timestamp_skipped() -> None:
+    p = Path("/nonexistent/strix.log")
+    w = watch._LogWatch(path=p)
+    # The regex only checks digit shapes; 2026-13-45 99:99:99 matches it but
+    # fromisoformat rejects it → the marker line is skipped, not a crash.
+    watch._log_consume_lines(
+        w,
+        "2026-13-45 99:99:99.1 Creating sandbox container: nope\n"
+        "2026-01-01 00:00:00.1 Creating sandbox container: ok\n",
+    )
+    assert "sandbox create" in w.first_hits
+    assert w.hit_count >= 1
+
+
+# ---------------------------------------------------------------------------
+# collect_state: a broken findings.sarif (stat → OSError) is skipped cleanly
+# ---------------------------------------------------------------------------
+
+
+def test_collect_state_broken_sarif_skipped(tmp_path: Path) -> None:
+    eng = tmp_path / "eng"
+    run = eng / "run-001-audit"
+    run.mkdir(parents=True)
+    (run / "findings.sarif").symlink_to(run / "missing.sarif")  # broken symlink
+    # No master report → findings fall back to the (broken) sarif list.
+    state = watch.collect_state(eng)
+    assert state["findings"] == {"confirmed": 0, "anomaly": 0, "lead": 0}
+
+
+# ---------------------------------------------------------------------------
+# WatchApp: the follow action scrolls the log
+# ---------------------------------------------------------------------------
+
+
+def test_watch_app_action_follow(tmp_path: Path) -> None:
+    eng = _seed_engagement(tmp_path)
+    app = watch.WatchApp(eng, interval=3600)
+
+    async def drive() -> None:
+        async with app.run_test():
+            await asyncio.sleep(0.05)
+            app.action_follow()  # must not raise once mounted
+
+    asyncio.run(drive())

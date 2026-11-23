@@ -345,14 +345,17 @@ def _audit_full_parse(w: _AuditWatch, path: Path) -> None:
 
 
 def _audit_boundary_matches(path: Path, offset: int, last_line: bytes) -> bool:
-    """True when the file's bytes ending at ``offset`` still spell last_line.
+    """True when the last complete line is still where we left it.
 
-    Append continuity check: an in-place rewrite that keeps the inode but
-    grows the file would otherwise be parsed as a spurious tail.
+    The consumed region always ends with a newline (the full parse and the
+    tail parse both stop after the last newline), so the last line sits at
+    ``offset - len - 1`` — not ``offset - len``. An in-place rewrite that
+    keeps the inode but grows the file would otherwise be parsed as a
+    spurious tail.
     """
     try:
         with path.open("rb") as f:
-            f.seek(offset - len(last_line))
+            f.seek(offset - len(last_line) - 1)
             return f.read(len(last_line)) == last_line
     except (OSError, ValueError):
         return False

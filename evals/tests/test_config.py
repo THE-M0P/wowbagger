@@ -238,3 +238,24 @@ def test_invalid_numeric_values_fall_back(monkeypatch, capsys) -> None:
     err = capsys.readouterr().err
     assert "STRIX_CONTEXT_WINDOW_TOKENS" in err
     assert "ENGAGE_EXPLORE_TURNS" in err
+
+
+def test_config_file_number_tolerances(monkeypatch, tmp_path: Path, capsys) -> None:
+    """Numeric config values: string-typed numbers are cast; bad strings and
+    booleans fall back to the default with a warning instead of crashing."""
+    xdg = tmp_path / "xdg"
+    _write_config(
+        xdg,
+        "\n".join(
+            [
+                'explore_turns = "77"',        # string-typed number → cast
+                'audit_turns = "not-a-number"',  # bad string → default
+                "wrap_up_at_pressure = true",   # bool → ignored
+            ]
+        ),
+    )
+    cfg = _reload(monkeypatch, XDG_CONFIG_HOME=str(xdg))
+    assert cfg.EXPLORE_TURNS == 77
+    assert cfg.AUDIT_TURNS == 40  # fell back to the default
+    assert cfg.WRAP_UP_AT_PRESSURE is None
+    assert "ignoring invalid audit_turns" in capsys.readouterr().err

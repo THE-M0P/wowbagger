@@ -272,3 +272,57 @@ def test_smoke_env_assembly(env: dict[str, Any], monkeypatch) -> None:
     assert "STRIX_CAIDO_REUSE_PROJECT" not in env_out  # fresh project per loop
     assert captured["argv"][1] == "-n"
     assert "--target" in captured["argv"]
+
+
+def test_smoke_wrap_up_pressure_env(env: dict[str, Any], capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+    """wrap_up_at_pressure is forwarded into the strix env."""
+    tmp = env["tmp"]
+    _fake_strix(tmp, "Overall **PASS** — all tools verified.")
+    seen: list[str | None] = []
+    real_run = engage.subprocess.run
+
+    def recording_run(argv: list[str], **kwargs: Any):
+        e = kwargs.get("env", {})
+        seen.append(e.get("STRIX_CONTEXT_WRAP_UP_PRESSURE"))
+        return real_run(argv, **kwargs)
+    monkeypatch.setattr(engage.subprocess, "run", recording_run)
+    rc = engage.run_smoke(_smoke_args(tmp, wrap_up_at_pressure=0.9))
+    assert rc == 0
+    assert seen and seen[0] == "0.9"
+
+
+def test_smoke_log_open_error(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """If the strix log files can't be opened, the loop aborts with an EngageError."""
+    import builtins
+
+    tmp = env["tmp"]
+    _fake_strix(tmp, "Overall **PASS** — all tools verified.")
+    orig_open = builtins.open
+
+    def fake_open(path, *a, **k):
+        if str(path).endswith(".stdout.log"):
+            raise OSError("disk full")
+        return orig_open(path, *a, **k)
+    monkeypatch.setattr(builtins, "open", fake_open)
+    try:
+        with pytest.raises(engage.EngageError, match="could not open strix logs"):
+            engage.run_smoke(_smoke_args(tmp))
+    finally:
+        monkeypatch.setattr(builtins, "open", orig_open)
+
+
+def test_smoke_disable_streaming_env(env: dict[str, Any], capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+    """disable_streaming is forwarded into the strix env."""
+    tmp = env["tmp"]
+    _fake_strix(tmp, "Overall **PASS** — all tools verified.")
+    seen: list[str | None] = []
+    real_run = engage.subprocess.run
+
+    def recording_run(argv: list[str], **kwargs: Any):
+        e = kwargs.get("env", {})
+        seen.append(e.get("LLM_DISABLE_STREAMING"))
+        return real_run(argv, **kwargs)
+    monkeypatch.setattr(engage.subprocess, "run", recording_run)
+    rc = engage.run_smoke(_smoke_args(tmp, disable_streaming=True))
+    assert rc == 0
+    assert seen and seen[0] == "1"

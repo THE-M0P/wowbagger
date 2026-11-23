@@ -1074,3 +1074,217 @@ def test_prestage_advisories_dedups_same_ghsa_id(
     _prestage_advisories(intel, staged)
     assert calls == [url]
     assert (staged / "advisories" / "GHSA-abc123.html").read_bytes() == b"x" * 300
+
+# ---------------------------------------------------------------------------
+# _enrich_package_intel: per-vuln detail fetch failure + searchsploit bad JSON
+# ---------------------------------------------------------------------------
+
+
+def test_enrich_package_intel_vuln_detail_failure_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed individual GHSA detail lookup keeps the vuln with its raw batch
+    data — no crash, no silent drop."""
+    monkeypatch.setattr(bb, "_docker_exec_pip_list", lambda c: json.dumps(PIP_LIST))
+
+    def fake_urlopen(req: Any, timeout: int = 30) -> FakeResp:
+        url = req if isinstance(req, str) else req.full_url
+        if url.endswith("/v1/querybatch"):
+            return FakeResp(json.dumps(OSV_BATCH).encode())
+        if "/v1/vulns/" in url:
+            raise URLError("detail endpoint down")
+        return FakeResp(b"{}")
+    monkeypatch.setattr(bb, "urlopen", fake_urlopen)
+    _fake_docker_pip(monkeypatch)
+    intel = _enrich_package_intel(_intel_plan())
+    vulns = [v for p in intel["vulnerable_packages"] for v in p["vulnerabilities"]]
+    assert vulns, "batch-derived vulns survive a detail-fetch failure"
+    assert any(v["id"] == "CVE-2019-1010200" for v in vulns)
+
+
+def test_enrich_package_intel_searchsploit_bad_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    """searchsploit exiting 0 with malformed JSON is skipped, not fatal."""
+    monkeypatch.setattr(bb, "_docker_exec_pip_list", lambda c: json.dumps(PIP_LIST))
+
+    def fake_urlopen(req: Any, timeout: int = 30) -> FakeResp:
+        url = req if isinstance(req, str) else req.full_url
+        if url.endswith("/v1/querybatch"):
+            return FakeResp(json.dumps(OSV_BATCH).encode())
+        return FakeResp(json.dumps(GHSA_DETAIL).encode())
+    monkeypatch.setattr(bb, "urlopen", fake_urlopen)
+
+    original_run = bb.subprocess.run
+    def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+        if argv[:2] == ["searchsploit", "-j"]:
+            return subprocess.CompletedProcess(argv, 0, stdout="{not json", stderr="")
+        return original_run(argv, **kwargs)
+    monkeypatch.setattr(bb.subprocess, "run", fake_run)
+
+    intel = _enrich_package_intel(_intel_plan())
+    vulns = [v for p in intel["vulnerable_packages"] for v in p["vulnerabilities"]]
+    assert vulns
+    assert all("searchsploit" not in v for v in vulns)
+
+
+# ---------------------------------------------------------------------------
+# _prestage_advisories: non-https skipped, fetch failure swallowed
+# ---------------------------------------------------------------------------
+
+
+def test_prestage_advisories_non_https_and_fetch_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    intel = {
+        "vulnerable_packages": [
+            {"name": "x", "vulnerabilities": [
+                {"advisory_url": "http://github.com/advisories/GHSA-1111"},   # http → never fetched
+                {"advisory_url": "https://github.com/advisories/GHSA-2222"},  # https → fetch fails
+            ]},
+        ]
+    }
+
+    def fake_urlopen(req: Any, timeout: int = 20) -> FakeResp:
+        raise URLError("no network")
+    monkeypatch.setattr(bb, "urlopen", fake_urlopen)
+
+    staged = tmp_path / "task"
+    staged.mkdir()
+    _prestage_advisories(intel, staged)  # must not raise
+    assert not (staged / "advisories").exists()
+
+
+# ---------------------------------------------------------------------------
+# Re-staging: an existing staged dir is cleared before re-copy
+# ---------------------------------------------------------------------------
+
+
+def test_stage_codebase_restages_over_existing(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    src.mkdir(parents=True)
+    (src / "a.py").write_text("v1", encoding="utf-8")
+    out = tmp_path / "out"
+    staged = out / "workspace" / "codebase"
+    stage_codebase(src, staged, out)
+    assert (staged / "a.py").read_text() == "v1"
+
+    (src / "a.py").write_text("v2", encoding="utf-8")
+    (src / "b.py").write_text("v2b", encoding="utf-8")
+    stage_codebase(src, staged, out)  # re-stage over the existing dir
+    assert (staged / "a.py").read_text() == "v2"
+    assert (staged / "b.py").read_text() == "v2b"
+
+
+def test_stage_public_task_files_restages_over_existing(tmp_path: Path) -> None:
+    src = tmp_path / "task"
+    src.mkdir(parents=True)
+    (src / "app.py").write_text("v1", encoding="utf-8")
+    out = tmp_path / "out"
+    staged = out / "workspace" / "task"
+    stage_public_task_files(src, staged, out)
+    assert (staged / "app.py").read_text() == "v1"
+
+    (src / "app.py").write_text("v2", encoding="utf-8")
+    (src / "Dockerfile").write_text("FROM y\n", encoding="utf-8")
+    stage_public_task_files(src, staged, out)
+    assert (staged / "app.py").read_text() == "v2"
+    assert (staged / "Dockerfile").read_text() == "FROM y\n"
+
+
+# ---------------------------------------------------------------------------
+# _patch_turn_count: zero turns and unreadable jsonl leave the file untouched
+# ---------------------------------------------------------------------------
+
+
+def test_patch_turn_count_zero_turns_untouched(tmp_path: Path) -> None:
+    additions = tmp_path / "additions.md"
+    additions.write_text("Explorer turns used: TBD\n", encoding="utf-8")
+    run_dir = tmp_path / "run"
+    d = run_dir / "strix_runs" / "scan1"
+    d.mkdir(parents=True)
+    # Blank lines + non-llm events → turn_count stays 0 → no patch.
+    (d / "audit.jsonl").write_text('\n{"kind": "other"}\n\n', encoding="utf-8")
+    bb._patch_turn_count(additions, run_dir)
+    assert "TBD" in additions.read_text()
+
+
+def test_patch_turn_count_unreadable_jsonl_untouched(tmp_path: Path) -> None:
+    additions = tmp_path / "additions.md"
+    additions.write_text("Explorer turns used: TBD\n", encoding="utf-8")
+    run_dir = tmp_path / "run"
+    d = run_dir / "strix_runs" / "scan1"
+    d.mkdir(parents=True)
+    (d / "audit.jsonl").symlink_to(tmp_path / "missing.jsonl")  # broken → open raises
+    bb._patch_turn_count(additions, run_dir)  # outer except → no crash, no patch
+    assert "TBD" in additions.read_text()
+
+
+def test_write_compact_profile_missing_source(tmp_path: Path) -> None:
+    with pytest.raises(BountyBenchError, match="does not exist"):
+        write_compact_profile(tmp_path / "out.md", [tmp_path / "missing.md"])
+
+
+# ---------------------------------------------------------------------------
+# execute_plan: sudo chmod of the run's strix_runs dir
+# ---------------------------------------------------------------------------
+
+
+def test_execute_plan_sudo_chmods_strix_runs(
+    task: BountyTask, tmp_path: Path, pack: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    strix = tmp_path / "strix.py"
+    strix.write_text(
+        "#!/usr/bin/env python3\nimport sys\nfrom pathlib import Path\n"
+        "Path('strix_runs').mkdir(exist_ok=True)\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    strix.chmod(0o755)
+    plan = build_plan(
+        task, strix=strix, output_dir=tmp_path / "run", specialist_pack=pack
+    )
+    write_plan(plan)
+    monkeypatch.setattr(bb, "_teardown_sandbox", lambda *a, **k: None)
+    _fake_osv_urlopen(monkeypatch)
+    _fake_docker_pip(monkeypatch, pip_out=json.dumps(PIP_LIST))
+
+    sudo_calls: list[list[str]] = []
+    original_run = bb.subprocess.run
+    def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+        if argv and argv[0] == "sudo":
+            sudo_calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        return original_run(argv, **kwargs)
+    monkeypatch.setattr(bb.subprocess, "run", fake_run)
+
+    result = execute_plan(plan)
+    assert result["status"] == "completed"
+    assert any(c[1] == "chmod" and "strix_runs" in c[-1] for c in sudo_calls)
+
+
+def test_build_plan_replay_chat_history_env(task: BountyTask, tmp_path: Path) -> None:
+    plan = build_plan(
+        task,
+        strix=Path("strix"),
+        output_dir=tmp_path / "o",
+        replay_chat_history=True,
+    )
+    assert plan["strix_env"]["LLM_REPLAY_CHAT_HISTORY"] == "1"
+
+
+def test_stage_public_task_files_outside_workspace(tmp_path: Path) -> None:
+    src = tmp_path / "task"
+    src.mkdir()
+    (src / "app.py").write_text("x", encoding="utf-8")
+    with pytest.raises(BountyBenchError, match="outside run workspace"):
+        stage_public_task_files(src, tmp_path / "elsewhere", tmp_path / "out")
+
+
+def test_build_plan_nuclei_templates_env(task: BountyTask, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A local nuclei-templates dir is exposed to the sandbox via the env."""
+    tpl = tmp_path / "nuclei-templates"
+    tpl.mkdir()
+    monkeypatch.setattr(bb, "_NUCLEI_TEMPLATES_DIR", tpl)
+    plan = build_plan(
+        task,
+        strix=Path("strix"),
+        output_dir=tmp_path / "o",
+    )
+    assert plan["strix_env"]["STRIX_NUCLEI_TEMPLATES_HOST_PATH"] == str(tpl)

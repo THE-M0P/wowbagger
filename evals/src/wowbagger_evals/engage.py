@@ -2420,9 +2420,14 @@ def run_orchestrate(args: argparse.Namespace) -> int:
     # Parallel chains share one process and one state file; serialize saves so
     # two threads can't interleave writes or drop each other's keys.
     with _CHAIN_STATE_LOCK:
-        state["exhausted"] = list(state.get("exhausted") or [])
+        # Restored state (e.g. via --reset or other tools) may hold non-list /
+        # non-dict values where a list/dict is expected; coerce those to the
+        # empty container instead of dict("…") raising a ValueError.
+        exhausted = state.get("exhausted")
+        state["exhausted"] = list(exhausted) if isinstance(exhausted, list) else []
         state.setdefault("current", None)
-        state["rounds_by_specialist"] = dict(state.get("rounds_by_specialist") or {})
+        rbs = state.get("rounds_by_specialist")
+        state["rounds_by_specialist"] = dict(rbs) if isinstance(rbs, dict) else {}
         chains = state.get("run_chains")
         if not isinstance(chains, dict):
             chains = {}

@@ -1005,3 +1005,16 @@ def test_build_parser_subcommands() -> None:
     build = parser.parse_args(["build", "--for", "re", "--all"])
     assert build.specialists == ["re"]
     assert build.all is True
+
+
+def test_build_pull_base_failure(build_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failing `docker pull` aborts the build with an EngageError."""
+    fixture_run = engage.subprocess.run
+
+    def failing_pull(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+        if argv[:2] == ["docker", "pull"]:
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="denied")
+        return fixture_run(argv, **kwargs)
+    monkeypatch.setattr(engage.subprocess, "run", failing_pull)
+    with pytest.raises(engage.EngageError, match="docker pull failed"):
+        engage.run_build(_build_args(pull_base=True))

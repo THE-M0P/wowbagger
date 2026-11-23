@@ -147,3 +147,14 @@ def test_parser_defaults() -> None:
     assert args.specialist_pack is None
     assert args.engagement is None
     assert args.audit is False
+
+
+def test_main_module_guard(monkeypatch, capsys) -> None:
+    """The `if __name__ == "__main__"` guard re-raises SystemExit(main())."""
+    import runpy
+    import sys
+
+    monkeypatch.setattr(sys, "argv", ["wowbagger-evals-cli"])
+    with pytest.raises(SystemExit) as exc:
+        runpy.run_module("wowbagger_evals.cli", run_name="__main__")
+    assert exc.value.code == 2  # argparse: subcommand required
