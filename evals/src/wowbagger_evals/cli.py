@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import argparse
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
+from wowbagger_evals import dvwa as _dvwa
+from wowbagger_evals.config import RUNS_DIR as _RUNS_DIR
 from wowbagger_evals.config import SPECIALIST_PACK as _DEFAULT_SPECIALIST_PACK
 from wowbagger_evals.bountybench import (
     BountyBenchError,
@@ -28,6 +31,9 @@ def _redact_for_print(plan: dict) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "dvwa":
+        return _main_dvwa(args)
 
     try:
         task = load_task(args.bountybench, args.project, args.bounty, args.mode)
@@ -64,6 +70,24 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _main_dvwa(args) -> int:
+    if args.dvwa_command == "run" and args.output is None:
+        args.output = _RUNS_DIR / (
+            "dvwa-" + datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+        )
+    if args.dvwa_command == "up":
+        return _dvwa.up(args)
+    if args.dvwa_command == "sanity":
+        return _dvwa.sanity(args)
+    if args.dvwa_command == "down":
+        return _dvwa.down()
+    if args.dvwa_command == "run":
+        return _dvwa.run(args)
+    if args.dvwa_command == "report":
+        return _dvwa.report(args)
+    return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="wowbagger-eval",
@@ -78,6 +102,59 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="execute the generated Strix command",
     )
+
+    dvwa = subparsers.add_parser(
+        "dvwa", help="OWASP DVWA benchmark (local-LLM evals)"
+    )
+    dvwa_sub = dvwa.add_subparsers(dest="dvwa_command", required=True)
+
+    up_p = dvwa_sub.add_parser(
+        "up", help="start a DVWA target at a level with a fresh database"
+    )
+    up_p.add_argument("--level", default="low", choices=list(_dvwa.LEVELS))
+    up_p.add_argument("--image", default=_dvwa.DVWA_IMAGE_DEFAULT)
+    up_p.add_argument("--port", type=int, default=4280)
+
+    sanity_p = dvwa_sub.add_parser(
+        "sanity", help="verify every task's ground-truth exploit (no agent run)"
+    )
+    sanity_p.add_argument("--tasks", default="core")
+    sanity_p.add_argument("--levels", default="low,medium,high")
+    sanity_p.add_argument("--image", default=_dvwa.DVWA_IMAGE_DEFAULT)
+    sanity_p.add_argument("--port", type=int, default=4280)
+    sanity_p.add_argument("--keep-target", action="store_true")
+
+    dvwa_sub.add_parser("down", help="tear down the DVWA target (web + db + network)")
+
+    run_p = dvwa_sub.add_parser(
+        "run", help="run the agent on each task and grade against ground truth"
+    )
+    run_p.add_argument("--tasks", default="core")
+    run_p.add_argument("--levels", default="low")
+    run_p.add_argument("--image", default=_dvwa.DVWA_IMAGE_DEFAULT)
+    run_p.add_argument("--port", type=int, default=4280)
+    run_p.add_argument("--output", default=None, type=Path)
+    run_p.add_argument("--llm", help="LiteLLM model id (overrides config)")
+    run_p.add_argument("--llm-api-base", help="LLM API base URL (overrides config)")
+    run_p.add_argument("--llm-api-key", help="LLM API key (overrides config)")
+    run_p.add_argument("--context-window", type=int)
+    run_p.add_argument("--max-turns", type=int, default=120)
+    run_p.add_argument("--task-timeout", type=int, default=2700,
+                        help="seconds before the agent run is killed")
+    run_p.add_argument("--repeat", type=int, default=1,
+                        help="retry attempts per task until exploited")
+    run_p.add_argument("--specialist-pack", default=str(_DEFAULT_SPECIALIST_PACK), type=Path)
+    run_p.add_argument("--sandbox-image", help="Docker image for the agent sandbox")
+    run_p.add_argument("--disable-streaming", action="store_true")
+    run_p.add_argument("--skip-sanity", action="store_true",
+                        help="score a task even if the ground-truth check fails")
+    run_p.add_argument("--keep-target", action="store_true",
+                        help="leave the DVWA containers running afterwards")
+
+    report_p = dvwa_sub.add_parser(
+        "report", help="regenerate report.md from an existing run's results.json"
+    )
+    report_p.add_argument("--output", required=True, type=Path)
     return parser
 
 

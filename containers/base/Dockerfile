@@ -193,7 +193,7 @@ ARG NPM_ESLINT_SECURITY_VERSION=4.2.1
 ENV NPM_CONFIG_PREFIX=/home/pentester/.npm-global
 RUN mkdir -p /home/pentester/.npm-global
 
-RUN --mount=type=cache,target=/home/pentester/.npm \
+RUN --mount=type=cache,target=/home/pentester/.npm,uid=1000,gid=1000 \
     npm install -g retire@${NPM_RETIRE_VERSION} && \
     npm install -g eslint@${NPM_ESLINT_VERSION} && \
     npm install -g js-beautify@${NPM_JSBEAUTIFY_VERSION} && \
