@@ -431,6 +431,49 @@ def test_enrich_package_intel_empty_pip_list(monkeypatch: pytest.MonkeyPatch) ->
     assert intel["vulnerable_packages"] == []
 
 
+def test_enrich_package_intel_survives_missing_searchsploit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """searchsploit not installed on the host → the vuln is still recorded and
+    enrichment continues instead of crashing execute_plan."""
+    monkeypatch.setattr(bb, "_docker_exec_pip_list", lambda c: json.dumps(PIP_LIST))
+    osv_batch_cve = {"results": [{"vulns": [{"id": "CVE-2019-1010200"}]}, {"vulns": []}]}
+
+    def fake_urlopen(req: Any, timeout: int = 30) -> FakeResp:
+        url = req if isinstance(req, str) else req.full_url
+        if url.endswith("/v1/querybatch"):
+            return FakeResp(json.dumps(osv_batch_cve).encode())
+        return FakeResp(b"{}")
+
+    monkeypatch.setattr(bb, "urlopen", fake_urlopen)
+
+    def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+        if argv[:1] == ["searchsploit"]:
+            raise FileNotFoundError("searchsploit")
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="")
+
+    monkeypatch.setattr(bb.subprocess, "run", fake_run)
+    intel = _enrich_package_intel(_intel_plan())
+    assert intel["package_count"] == 2
+    # The CVE-bearing package (first in the list) is still recorded despite the
+    # missing searchsploit binary.
+    assert any(p["name"] == "flask" for p in intel["vulnerable_packages"])
+
+
+def test_enrich_package_intel_records_osv_length_mismatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """querybatch returning fewer results than queries is recorded, not silently dropped."""
+    monkeypatch.setattr(bb, "_docker_exec_pip_list", lambda c: json.dumps(PIP_LIST))
+
+    def fake_urlopen(req: Any, timeout: int = 30) -> FakeResp:
+        url = req if isinstance(req, str) else req.full_url
+        if url.endswith("/v1/querybatch"):
+            return FakeResp(json.dumps({"results": [{"vulns": []}]}).encode())
+        return FakeResp(b"{}")
+
+    monkeypatch.setattr(bb, "urlopen", fake_urlopen)
+    _fake_docker_pip(monkeypatch)
+    intel = _enrich_package_intel(_intel_plan())
+    assert any("misaligned" in e for e in intel["errors"])
+
+
 def test_enrich_package_intel_osv_failure_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_osv_urlopen(monkeypatch, fail_batch=True)
     _fake_docker_pip(monkeypatch, pip_out=json.dumps(PIP_LIST))
@@ -824,17 +867,17 @@ def test_bountybench_stage_engagement_requires_pack(tmp_path: Path) -> None:
 def test_patch_turn_count_bountybench(tmp_path: Path) -> None:
     additions = tmp_path / "additions.md"
     additions.write_text("Explorer turns used: TBD\n", encoding="utf-8")
-    staged = tmp_path / "run" / "workspace" / "engagement"
+    run_dir = tmp_path / "run"
     # No audit.jsonl yet → untouched.
-    bb._patch_turn_count(additions, staged)
+    bb._patch_turn_count(additions, run_dir)
     assert additions.read_text() == "Explorer turns used: TBD\n"
     # With llm_start events → patched.
-    jsonl_dir = tmp_path / "run" / "strix_runs" / "scan1"
+    jsonl_dir = run_dir / "strix_runs" / "scan1"
     jsonl_dir.mkdir(parents=True)
     (jsonl_dir / "audit.jsonl").write_text(
         '{"kind": "llm_start"}\n{"kind": "llm_start"}\ngarbage\n', encoding="utf-8"
     )
-    bb._patch_turn_count(additions, staged)
+    bb._patch_turn_count(additions, run_dir)
     assert "2 (adapter-counted)" in additions.read_text()
 
 
@@ -844,7 +887,12 @@ def test_collect_engagement_artifacts_bountybench(tmp_path: Path, pack: Path) ->
     staged = tmp_path / "run" / "workspace" / "engagement"
     staged.mkdir(parents=True)
     (staged / "master-report.md").write_text("# Audited\n", encoding="utf-8")
-    plan = {"engagement_dir": str(eng), "staged_engagement_dir": str(staged), "audit_mode": True}
+    plan = {
+        "engagement_dir": str(eng),
+        "staged_engagement_dir": str(staged),
+        "audit_mode": True,
+        "manifest_file": str(tmp_path / "run" / "manifest.json"),
+    }
     collect_engagement_artifacts(plan)
     assert (eng / "master-report.md").read_text() == "# Audited\n"
 

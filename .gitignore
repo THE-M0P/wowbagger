@@ -27,6 +27,9 @@ evals/runs/
 *.pem
 secrets/
 
+# Local review notes
+REVIEW.ignore.md
+
 # Editor
 .vscode/
 .idea/

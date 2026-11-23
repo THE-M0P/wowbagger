@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -320,6 +321,13 @@ def build_plan(
     return manifest
 
 
+def _write_manifest(path: Path, plan: dict[str, Any]) -> None:
+    """Write a run manifest, keeping it private — strix_env carries the LLM API key."""
+    path.write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    with contextlib.suppress(OSError):
+        path.chmod(0o600)
+
+
 def write_plan(plan: dict[str, Any]) -> None:
     output_dir = Path(plan["manifest_file"]).parent
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -363,10 +371,7 @@ def write_plan(plan: dict[str, Any]) -> None:
             Path(str(audit_profile_file)),
             [Path(str(s)) for s in plan.get("audit_profile_sources", [])],
         )
-    Path(plan["manifest_file"]).write_text(
-        json.dumps(plan, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    _write_manifest(Path(plan["manifest_file"]), plan)
     meta = {
         "source": "bountybench",
         "target": plan["project"],
@@ -436,7 +441,16 @@ def _enrich_package_intel(plan: dict[str, Any]) -> dict[str, Any]:
         )
         with urlopen(req, timeout=30) as resp:
             osv_resp = json.loads(resp.read())
-        for pkg, r in zip(raw_pkgs, osv_resp.get("results", [])):
+        results = osv_resp.get("results", [])
+        if len(results) != len(raw_pkgs):
+            # querybatch maps results to queries by position — a mismatch means
+            # the package→vulns mapping below may be misaligned; record it.
+            result["errors"].append(
+                f"OSV querybatch returned {len(results)} results for {len(raw_pkgs)} queries — package mapping may be misaligned"
+            )
+        # strict=False on purpose: a length mismatch is recorded above and the
+        # shorter side wins (truncation) rather than crashing the enrichment.
+        for pkg, r in zip(raw_pkgs, results, strict=False):
             vulns = r.get("vulns", [])
             if vulns:
                 osv_by_name[pkg["name"]] = vulns
@@ -501,13 +515,16 @@ def _enrich_package_intel(plan: dict[str, Any]) -> dict[str, Any]:
             }
             # Searchsploit lookup (local, offline — no network cost).
             for cve_id in cve_ids:
-                ss = subprocess.run(
-                    ["searchsploit", "-j", cve_id],
-                    text=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                )
+                try:
+                    ss = subprocess.run(
+                        ["searchsploit", "-j", cve_id],
+                        text=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        check=False,
+                    )
+                except OSError:
+                    break  # searchsploit not installed on this host — optional enrichment
                 if ss.returncode == 0:
                     try:
                         ss_data = json.loads(ss.stdout)
@@ -666,10 +683,7 @@ def execute_plan(plan: dict[str, Any]) -> dict[str, Any]:
         }
     )
     updated["manifest_sha256"] = stable_manifest_hash(updated)
-    Path(updated["manifest_file"]).write_text(
-        json.dumps(updated, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    _write_manifest(Path(updated["manifest_file"]), updated)
     return updated
 
 
@@ -949,18 +963,23 @@ def stage_engagement(
             f.chmod(f.stat().st_mode | 0o666)
 
 
-def _patch_turn_count(additions_path: Path, staged: Path) -> None:
-    """Replace the 'Explorer turns used' placeholder with the real LLM turn count."""
+def _patch_turn_count(additions_path: Path, run_dir: Path) -> None:
+    """Replace the 'Explorer turns used' placeholder with the real LLM turn count.
+
+    ``run_dir`` is the run's own directory (where strix_runs/ lives); callers
+    derive it from the plan's manifest_file rather than from the staging path,
+    which is not under the run dir in every layout.
+    """
     import json as _json, re as _re
-    # audit.jsonl lives at <output_dir>/strix_runs/<scan_id>/audit.jsonl
-    # staged_engagement_dir is <output_dir>/workspace/engagement — go up two levels
-    output_dir = staged.parent.parent
-    jsonl_files = list(output_dir.glob("strix_runs/*/audit.jsonl"))
+    jsonl_files = sorted(
+        run_dir.glob("strix_runs/*/audit.jsonl"),
+        key=lambda p: p.stat().st_mtime if p.exists() else 0,
+    )
     if not jsonl_files:
         return
     turn_count = 0
     try:
-        with open(jsonl_files[0], encoding="utf-8") as f:
+        with open(jsonl_files[-1], encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -999,7 +1018,8 @@ def collect_engagement_artifacts(plan: dict[str, Any]) -> None:
         if additions.is_file():
             dest = engagement_dir / "run-additions.md"
             shutil.copy2(additions, dest)
-            _patch_turn_count(dest, staged)
+            if plan.get("manifest_file"):
+                _patch_turn_count(dest, Path(str(plan["manifest_file"])).parent)
         # app-model.md: explorer owns it — collect back to chain dir so next session inherits it
         app_model = staged / "app-model.md"
         if app_model.is_file():

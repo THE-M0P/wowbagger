@@ -445,6 +445,35 @@ def test_stage_live_workspace_preserves_inode(env):
     assert (staged / ".merge-base-master.md").is_file()
 
 
+def test_stage_live_workspace_respects_generation(env):
+    """When the staging generation moves past the pre-warm's captured value (a
+    run already staged inline), the wipe is skipped instead of clobbering the
+    running agent's workspace."""
+    eng = env["engagement"]
+    eng.mkdir(parents=True)
+    (eng / "master-report.md").write_text("# Master\n")
+    staged = eng / "live" / "engagement"
+
+    # First stage normally (no expectation).
+    assert engage._stage_live_workspace(eng, staged, env["pack"], audit_mode=False) is True
+    gen = engage._read_stage_gen(staged)
+
+    # The run stages inline → bumps the generation.
+    engage._bump_stage_gen(staged)
+    master_before = (staged / "master-report.md").read_text()
+
+    # A pre-warm expecting the old generation must skip the wipe.
+    assert engage._stage_live_workspace(
+        eng, staged, env["pack"], audit_mode=False, expected_gen=gen
+    ) is False
+    assert (staged / "master-report.md").read_text() == master_before
+
+    # A matching generation still stages.
+    assert engage._stage_live_workspace(
+        eng, staged, env["pack"], audit_mode=False, expected_gen=engage._read_stage_gen(staged)
+    ) is True
+
+
 # ---------------------------------------------------------------------------
 # 3-way master-report merge (parallel chains)
 # ---------------------------------------------------------------------------

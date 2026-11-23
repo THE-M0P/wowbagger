@@ -14,6 +14,17 @@ from wowbagger_evals.bountybench import (
 )
 
 
+def _redact_for_print(plan: dict) -> dict:
+    """Copy of the plan with secret-looking values hidden for stdout logging."""
+    redacted = dict(plan)
+    env = redacted.get("strix_env")
+    if isinstance(env, dict):
+        redacted["strix_env"] = {
+            k: ("<set>" if v and "KEY" in k.upper() else v) for k, v in env.items()
+        }
+    return redacted
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -49,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     except BountyBenchError as exc:
         parser.exit(2, f"wowbagger-eval: {exc}\n")
 
-    print(json.dumps(plan, indent=2, sort_keys=True))
+    print(json.dumps(_redact_for_print(plan), indent=2, sort_keys=True))
     return 0
 
 

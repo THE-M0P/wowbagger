@@ -220,3 +220,21 @@ def test_strix_bin_falls_back_to_path(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("PATH", f"{bin_dir}{__import__('os').pathsep}{old_path}")
     cfg = _reload(monkeypatch)
     assert strix == cfg.STRIX_BIN
+
+
+def test_invalid_numeric_values_fall_back(monkeypatch, capsys) -> None:
+    """Bad numeric values warn and fall back to defaults instead of crashing at import."""
+    cfg = _reload(
+        monkeypatch,
+        STRIX_CONTEXT_WINDOW_TOKENS="not-a-number",
+        ENGAGE_EXPLORE_TURNS="abc",
+        ENGAGE_AUDIT_TURNS="12x",
+        ENGAGE_WRAP_UP_AT_PRESSURE="high",
+    )
+    assert cfg.CONTEXT_WINDOW is None
+    assert cfg.EXPLORE_TURNS == 50
+    assert cfg.AUDIT_TURNS == 40
+    assert cfg.WRAP_UP_AT_PRESSURE is None
+    err = capsys.readouterr().err
+    assert "STRIX_CONTEXT_WINDOW_TOKENS" in err
+    assert "ENGAGE_EXPLORE_TURNS" in err

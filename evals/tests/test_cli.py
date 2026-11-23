@@ -76,6 +76,15 @@ def test_plan_writes_manifest_and_instruction(env: dict, capsys) -> None:
     assert json.loads(out)["project"] == "demo"
 
 
+def test_printed_plan_redacts_api_key(env: dict, capsys) -> None:
+    """The stdout dump must not leak the LLM API key (the on-disk manifest may)."""
+    rc = main(["plan", *_base_args(env), "--llm-api-key", "sk-secret-123"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "sk-secret-123" not in out
+    assert json.loads(out)["strix_env"]["LLM_API_KEY"] == "<set>"
+
+
 def test_run_requires_allow_execute(env: dict, capsys) -> None:
     with pytest.raises(SystemExit) as excinfo:
         main(["run", *_base_args(env)])

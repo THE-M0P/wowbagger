@@ -114,13 +114,16 @@ def stage_engagement(
 
 
 def _count_llm_turns(run_dir: Path) -> int:
-    """Count llm_start events in the first audit.jsonl under run_dir/strix_runs/."""
-    jsonl_files = list(run_dir.glob("strix_runs/*/audit.jsonl"))
+    """Count llm_start events in the most recent audit.jsonl under run_dir/strix_runs/."""
+    jsonl_files = sorted(
+        run_dir.glob("strix_runs/*/audit.jsonl"),
+        key=lambda p: p.stat().st_mtime if p.exists() else 0,
+    )
     if not jsonl_files:
         return 0
     turn_count = 0
     try:
-        with open(jsonl_files[0], encoding="utf-8") as f:
+        with open(jsonl_files[-1], encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -135,9 +138,15 @@ def _count_llm_turns(run_dir: Path) -> int:
     return turn_count
 
 
-def _patch_turn_count(additions_path: Path, staged: Path) -> None:
-    """Replace the 'Explorer turns used' placeholder with the real LLM turn count."""
-    turn_count = _count_llm_turns(staged.parent.parent)
+def _patch_turn_count(additions_path: Path, run_dir: Path) -> None:
+    """Replace the 'Explorer turns used' placeholder with the real LLM turn count.
+
+    ``run_dir`` is the run's own directory (where strix_runs/ lives) — in
+    persistent-sandbox mode the staged workspace is NOT under it, so the
+    caller must pass the run dir explicitly rather than deriving it from the
+    staging path.
+    """
+    turn_count = _count_llm_turns(run_dir)
     if turn_count == 0:
         return
     text = additions_path.read_text(encoding="utf-8")
@@ -151,6 +160,13 @@ def _patch_turn_count(additions_path: Path, staged: Path) -> None:
         additions_path.write_text(patched, encoding="utf-8")
 
 
+def _write_manifest(path: Path, plan: dict[str, Any]) -> None:
+    """Write a run manifest, keeping it private — strix_env carries the LLM API key."""
+    path.write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    with contextlib.suppress(OSError):
+        path.chmod(0o600)
+
+
 def collect_engagement_artifacts(plan: dict[str, Any]) -> None:
     engagement_dir = Path(str(plan["engagement_dir"]))
     staged = Path(str(plan["staged_engagement_dir"]))
@@ -161,34 +177,38 @@ def collect_engagement_artifacts(plan: dict[str, Any]) -> None:
         if updated_master.is_file():
             dest = engagement_dir / "master-report.md"
             base_file = staged / ".merge-base-master.md"
-            merged: str | None = None
-            if base_file.is_file() and dest.is_file():
+            if not (base_file.is_file() and dest.is_file()):
+                # No merge base (first round) or no on-disk report yet — plain copy.
+                shutil.copy2(updated_master, dest)
+            else:
                 # Parallel chains may have modified the shared master report
                 # since this one staged its copy — 3-way merge instead of
-                # last-writer-wins. Sequential runs take the fast path below
+                # last-writer-wins. Sequential runs take the fast paths below
                 # (their on-disk copy still equals the staging base).
                 base_t = base_file.read_text(encoding="utf-8")
                 ours_t = updated_master.read_text(encoding="utf-8")
-                theirs_t = dest.read_text(encoding="utf-8")
-                if ours_t != base_t and theirs_t != base_t and ours_t != theirs_t:
-                    with _MASTER_MERGE_LOCK:
-                        theirs_now = dest.read_text(encoding="utf-8")
-                        if theirs_now == theirs_t:
-                            merged = _three_way_merge(base_t, ours_t, theirs_t)
-                        else:
-                            merged = _three_way_merge(
-                                theirs_t, _three_way_merge(base_t, ours_t, theirs_t), theirs_now
-                            )
-            if merged is not None:
-                dest.write_text(merged, encoding="utf-8")
-            else:
-                shutil.copy2(updated_master, dest)
+                with _MASTER_MERGE_LOCK:
+                    # Read + decide + write all under the lock so two parallel
+                    # chains can't interleave read-merge-write and clobber each other.
+                    theirs_now = dest.read_text(encoding="utf-8")
+                    if ours_t == base_t:
+                        # This run left the master report untouched — keep what's
+                        # on disk (a concurrent chain's edits), don't copy base over it.
+                        pass
+                    elif theirs_now == base_t:
+                        # Only we changed it — plain copy (sequential fast path).
+                        shutil.copy2(updated_master, dest)
+                    elif theirs_now != ours_t:
+                        merged = _three_way_merge(base_t, ours_t, theirs_now)
+                        if merged != theirs_now:
+                            dest.write_text(merged, encoding="utf-8")
     else:
         additions = staged / "run-additions.md"
         if additions.is_file():
             dest = engagement_dir / "run-additions.md"
             shutil.copy2(additions, dest)
-            _patch_turn_count(dest, staged)
+            if plan.get("manifest_file"):
+                _patch_turn_count(dest, Path(str(plan["manifest_file"])).parent)
         app_model = staged / "app-model.md"
         if app_model.is_file():
             shutil.copy2(app_model, engagement_dir / "app-model.md")
@@ -669,14 +689,17 @@ _CHAIN_STATE_LOCK = threading.Lock()
 _RUN_NUMBER_LOCK = threading.Lock()
 
 
-def _allocate_run_number(engagement_dir: Path) -> int:
-    """Next free run number, allocated atomically across parallel chains.
+def _allocate_run_number(engagement_dir: Path, minimum: int = 1) -> int:
+    """Next free run number (at least ``minimum``), allocated atomically across
+    parallel chains.
 
-    The explore dir is created inside the lock so the reservation is visible
-    to the next allocator before any run has a chance to race it.
+    The explore dir is created inside the lock under the FINAL number, so the
+    reservation matches the label the caller will use — a resumed chain whose
+    recorded round count exceeds the dirs on disk gets a number that is both
+    reserved and correct.
     """
     with _RUN_NUMBER_LOCK:
-        n = _next_run_number(engagement_dir)
+        n = max(_next_run_number(engagement_dir), minimum)
         (engagement_dir / f"run-{n:03d}-explore").mkdir(parents=True, exist_ok=True)
         return n
 
@@ -693,15 +716,48 @@ def _live_staged_path(engagement_dir: Path, common_kwargs: dict[str, Any]) -> Pa
     return engagement_dir / ns / "engagement"
 
 
+def _stage_gen_path(staged: Path) -> Path:
+    """Staging-generation counter, kept OUTSIDE the wiped live workspace.
+
+    Lives in the parent of the live dir (which _prepare_live_workspace never
+    touches) so it survives workspace resets. Used to tell the speculative
+    pre-warm thread that a run already staged the workspace itself.
+    """
+    return staged.parent / ".stage-gen"
+
+
+def _read_stage_gen(staged: Path) -> int:
+    try:
+        return int(_stage_gen_path(staged).read_text(encoding="utf-8").strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+def _bump_stage_gen(staged: Path) -> None:
+    """Record that a run staged/consumed the live workspace itself."""
+    with contextlib.suppress(OSError):
+        _stage_gen_path(staged).write_text(
+            str(_read_stage_gen(staged) + 1), encoding="utf-8"
+        )
+
+
 def _stage_live_workspace(
     engagement_dir: Path,
     staged: Path,
     specialist_pack: Path,
     *,
     audit_mode: bool,
-) -> None:
-    """Wipe the live workspace in place and re-stage it (under the staging lock)."""
+    expected_gen: int | None = None,
+) -> bool:
+    """Wipe the live workspace in place and re-stage it (under the staging lock).
+
+    Returns False without touching the workspace when ``expected_gen`` is given
+    and the generation counter has moved past it — i.e. a run already staged
+    this workspace, so wiping it would clobber the agent's in-flight work.
+    """
     with _STAGING_LOCK:
+        if expected_gen is not None and _read_stage_gen(staged) > expected_gen:
+            return False
         _prepare_live_workspace(staged)
         stage_engagement(
             engagement_dir,
@@ -716,6 +772,7 @@ def _stage_live_workspace(
         src_master = engagement_dir / "master-report.md"
         if src_master.is_file():
             shutil.copy2(src_master, staged / ".merge-base-master.md")
+        return True
 
 
 def _prewarm_next_round(
@@ -734,16 +791,30 @@ def _prewarm_next_round(
     sees the .staged-ahead marker and skips its own wipe+copy, hiding that
     work off the inter-round critical path. All failures are swallowed —
     worst case the next round stages inline as before.
+
+    The staging-generation counter keeps a timed-out join from racing: if the
+    run staged inline while this thread was away, the counter has moved past
+    the value captured at start, so the wipe is skipped and no stale marker is
+    left for the following round to consume.
     """
     try:
+        my_gen = _read_stage_gen(staged)
         for _ in range(240):  # up to 2 minutes
             if _manifest_status(wait_dir) in ("completed", "failed"):
                 break
             time.sleep(0.5)
-        _stage_live_workspace(
-            engagement_dir, staged, specialist_pack, audit_mode=False
-        )
+        if not _stage_live_workspace(
+            engagement_dir, staged, specialist_pack, audit_mode=False, expected_gen=my_gen
+        ):
+            _log("pre-warm: run already staged this workspace — skipping wipe")
+            return
         (staged / ".staged-ahead").write_text(now_iso(), encoding="utf-8")
+        if _read_stage_gen(staged) > my_gen:
+            # The run staged inline while we were finishing — drop our marker
+            # so the next round doesn't consume a stale one.
+            with contextlib.suppress(OSError):
+                (staged / ".staged-ahead").unlink()
+            _log("pre-warm: run staged meanwhile — marker dropped")
     except Exception as exc:  # noqa: BLE001 — best-effort pre-warm
         _log(f"pre-warm: staging failed ({exc}) — next round will stage inline")
 
@@ -770,11 +841,6 @@ def _start_prewarm(
     )
     t.start()
     return t
-
-
-# Guards concurrent master-report writes when parallel specialist chains copy
-# their results back into the shared engagement dir.
-_MASTER_MERGE_LOCK = threading.Lock()
 
 
 def _three_way_merge(base: str, ours: str, theirs: str) -> str:
@@ -1005,13 +1071,18 @@ def _build_and_run_whitebox(
     # Speculative pre-warm (§8.5): if the previous round's pre-warm thread
     # already staged this workspace while its audit was finishing, consume the
     # marker instead of paying the wipe+copy again. Otherwise stage inline.
+    # Bumping the staging generation tells any straggler pre-warm thread the
+    # workspace is ours now, so it won't wipe it mid-run or leave a stale marker.
     prewarmed_marker = staged_engagement / ".staged-ahead"
     if prewarmed_marker.is_file():
         prewarmed_marker.unlink()
+        if common_kwargs.get("session_key"):
+            _bump_stage_gen(staged_engagement)
     elif common_kwargs.get("session_key"):
         _stage_live_workspace(
             engagement_dir, staged_engagement, specialist_pack, audit_mode=audit_mode
         )
+        _bump_stage_gen(staged_engagement)
     else:
         stage_engagement(
             engagement_dir,
@@ -1108,9 +1179,7 @@ def _build_and_run_whitebox(
         "status": "planned",
         "created_at": now_iso(),
     }
-    (run_dir / "manifest.json").write_text(
-        json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    _write_manifest(run_dir / "manifest.json", plan)
 
     env = os.environ.copy()
     env.update(strix_env)
@@ -1139,9 +1208,7 @@ def _build_and_run_whitebox(
         "completed_at": completed,
     })
     collect_engagement_artifacts(plan)
-    (run_dir / "manifest.json").write_text(
-        json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    _write_manifest(run_dir / "manifest.json", plan)
     return plan
 
 
@@ -1182,14 +1249,18 @@ def _build_and_run_target(
 
     # Speculative pre-warm (§8.5): consume the .staged-ahead marker when the
     # previous round's pre-warm thread already staged this workspace; else
-    # stage the engagement dir (master-report, run-additions) inline.
+    # stage the engagement dir (master-report, run-additions) inline. Bumping
+    # the staging generation keeps a straggler pre-warm from wiping mid-run.
     prewarmed_marker = staged_engagement / ".staged-ahead"
     if prewarmed_marker.is_file():
         prewarmed_marker.unlink()
+        if common_kwargs.get("session_key"):
+            _bump_stage_gen(staged_engagement)
     elif common_kwargs.get("session_key"):
         _stage_live_workspace(
             engagement_dir, staged_engagement, specialist_pack, audit_mode=audit_mode
         )
+        _bump_stage_gen(staged_engagement)
     else:
         stage_engagement(
             engagement_dir,
@@ -1287,9 +1358,7 @@ def _build_and_run_target(
         "status": "planned",
         "created_at": now_iso(),
     }
-    (run_dir / "manifest.json").write_text(
-        json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    _write_manifest(run_dir / "manifest.json", plan)
 
     # Execute strix — write output directly to log files so tail -f works during the run
     env = os.environ.copy()
@@ -1320,9 +1389,7 @@ def _build_and_run_target(
         "completed_at": completed,
     })
     collect_engagement_artifacts(plan)
-    (run_dir / "manifest.json").write_text(
-        json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    _write_manifest(run_dir / "manifest.json", plan)
     return plan
 
 
@@ -1565,8 +1632,9 @@ def run_chain(args: argparse.Namespace) -> int:
 
         # A resumed chain may have recorded more completed rounds than the run
         # dirs on disk show (dirs cleaned up, state restored elsewhere) — never
-        # reuse a number the previous chain already used.
-        run_n = max(_allocate_run_number(engagement_dir), completed_rounds + 1)
+        # reuse a number the previous chain already used. The final number is
+        # what gets reserved under the lock, so no orphan dirs are left behind.
+        run_n = _allocate_run_number(engagement_dir, completed_rounds + 1)
         run_label = f"run-{run_n:03d}"
         _log(f"=== Round {round_num}/{max_rounds} ({run_label}) ===")
 
@@ -2223,13 +2291,16 @@ def _coordinator_llm_raw(prompt: str, args: argparse.Namespace) -> str:
     api_base = args.llm_api_base or os.environ.get("LLM_API_BASE")
     if api_base:
         return _llm_openai_compat(model, prompt, api_base, api_key or "placeholder")
-    if model.startswith("claude-"):
+    # LiteLLM-style "provider/model" ids: the direct Anthropic API wants the
+    # bare model name, and "anthropic/claude-..." is still a Claude model.
+    bare_model = model.split("/", 1)[-1]
+    if bare_model.startswith("claude-"):
         if not api_key:
             raise EngageError(
                 "coordinator: set LLM_API_KEY or ANTHROPIC_API_KEY for direct Anthropic calls, "
                 "or set --llm-api-base to route through a proxy"
             )
-        return _llm_anthropic(model, prompt, api_key)
+        return _llm_anthropic(bare_model, prompt, api_key)
     raise EngageError(
         f"coordinator: set --llm-api-base for non-Claude model {model!r}"
     )

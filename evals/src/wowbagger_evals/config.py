@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import tomllib
 from pathlib import Path
+from typing import TypeVar
 
 
 def _config_dir() -> Path:
@@ -138,9 +140,49 @@ STRIX_HOME: Path = (
 LLM: str | None = os.environ.get("STRIX_LLM") or _cfg.get("llm")
 LLM_API_BASE: str | None = os.environ.get("LLM_API_BASE") or _cfg.get("llm_api_base")
 LLM_API_KEY: str | None = os.environ.get("LLM_API_KEY") or _cfg.get("llm_api_key")
+
+
+NumberT = TypeVar("NumberT", int, float)
+
+
+def _env_number(name: str, cast: type[NumberT]) -> NumberT | None:
+    """Parse a numeric env var, warning instead of crashing on a bad value."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        return cast(raw)
+    except ValueError:
+        print(
+            f"wowbagger-evals: ignoring invalid {name}={raw!r} (expected a number)",
+            file=sys.stderr,
+        )
+        return None
+
+
+def _cfg_number(key: str, cast: type[NumberT]) -> NumberT | None:
+    """Read a numeric config.toml value, tolerating string-typed numbers."""
+    v = _cfg.get(key)
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return cast(v)
+    if isinstance(v, str):
+        try:
+            return cast(v.strip())
+        except ValueError:
+            print(
+                f"wowbagger-evals: ignoring invalid {key}={v!r} in config.toml "
+                f"(expected a number)",
+                file=sys.stderr,
+            )
+            return None
+    return None
+
+
 CONTEXT_WINDOW: int | None = (
-    (int(os.environ["STRIX_CONTEXT_WINDOW_TOKENS"]) if "STRIX_CONTEXT_WINDOW_TOKENS" in os.environ else None)
-    or (int(_cfg["context_window"]) if "context_window" in _cfg else None)
+    _env_number("STRIX_CONTEXT_WINDOW_TOKENS", int)
+    or _cfg_number("context_window", int)
 )
 DISABLE_STREAMING: bool = (
     os.environ.get("ENGAGE_DISABLE_STREAMING", "").lower() in ("1", "true", "yes")
@@ -148,9 +190,9 @@ DISABLE_STREAMING: bool = (
 )
 
 # Turn limits and context wrap-up — set once in config rather than repeating on every invocation.
-EXPLORE_TURNS: int = int(os.environ.get("ENGAGE_EXPLORE_TURNS") or _cfg.get("explore_turns") or 50)
-AUDIT_TURNS: int = int(os.environ.get("ENGAGE_AUDIT_TURNS") or _cfg.get("audit_turns") or 40)
+EXPLORE_TURNS: int = _env_number("ENGAGE_EXPLORE_TURNS", int) or _cfg_number("explore_turns", int) or 50
+AUDIT_TURNS: int = _env_number("ENGAGE_AUDIT_TURNS", int) or _cfg_number("audit_turns", int) or 40
 WRAP_UP_AT_PRESSURE: float | None = (
-    (float(os.environ["ENGAGE_WRAP_UP_AT_PRESSURE"]) if "ENGAGE_WRAP_UP_AT_PRESSURE" in os.environ else None)
-    or (float(_cfg["wrap_up_at_pressure"]) if "wrap_up_at_pressure" in _cfg else None)
+    _env_number("ENGAGE_WRAP_UP_AT_PRESSURE", float)
+    or _cfg_number("wrap_up_at_pressure", float)
 )

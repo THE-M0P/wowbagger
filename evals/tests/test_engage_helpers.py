@@ -37,13 +37,13 @@ def test_count_llm_turns(tmp_path: Path) -> None:
 def test_patch_turn_count_engage(tmp_path: Path) -> None:
     additions = tmp_path / "additions.md"
     additions.write_text("Explorer turns used: TBD\n", encoding="utf-8")
-    staged = tmp_path / "run" / "workspace" / "engagement"
-    engage._patch_turn_count(additions, staged)
+    run_dir = tmp_path / "run"
+    engage._patch_turn_count(additions, run_dir)
     assert additions.read_text() == "Explorer turns used: TBD\n"
-    jsonl_dir = tmp_path / "run" / "strix_runs" / "scan1"
+    jsonl_dir = run_dir / "strix_runs" / "scan1"
     jsonl_dir.mkdir(parents=True)
     (jsonl_dir / "audit.jsonl").write_text('{"kind": "llm_start"}\n' * 3, encoding="utf-8")
-    engage._patch_turn_count(additions, staged)
+    engage._patch_turn_count(additions, run_dir)
     assert "3 (adapter-counted)" in additions.read_text()
 
 
@@ -86,6 +86,41 @@ def test_collect_artifacts_audit_fast_path_copy(tmp_path: Path) -> None:
     assert (eng / "master-report.md").read_text() == base + "audited\n"
 
 
+def test_collect_artifacts_audit_noop_keeps_theirs(tmp_path: Path) -> None:
+    """Auditor left the master report unchanged (ours == base) while a parallel
+    chain edited it — the on-disk edits must survive, not be clobbered by base."""
+    eng = tmp_path / "eng"
+    eng.mkdir()
+    staged = tmp_path / "run" / "workspace" / "engagement"
+    staged.mkdir(parents=True)
+    base = "# Master\n\n- a\n"
+    (staged / "master-report.md").write_text(base, encoding="utf-8")
+    (staged / ".merge-base-master.md").write_text(base, encoding="utf-8")
+    theirs = base + "- their-finding\n"
+    (eng / "master-report.md").write_text(theirs, encoding="utf-8")
+    engage.collect_engagement_artifacts(
+        {"engagement_dir": str(eng), "staged_engagement_dir": str(staged), "audit_mode": True}
+    )
+    assert (eng / "master-report.md").read_text() == theirs
+
+
+def test_collect_artifacts_audit_identical_edits_no_rewrite(tmp_path: Path) -> None:
+    """Both chains made the identical edit — the on-disk content stays as-is."""
+    eng = tmp_path / "eng"
+    eng.mkdir()
+    staged = tmp_path / "run" / "workspace" / "engagement"
+    staged.mkdir(parents=True)
+    base = "# Master\n"
+    both = base + "- same-finding\n"
+    (staged / "master-report.md").write_text(both, encoding="utf-8")
+    (staged / ".merge-base-master.md").write_text(base, encoding="utf-8")
+    (eng / "master-report.md").write_text(both, encoding="utf-8")
+    engage.collect_engagement_artifacts(
+        {"engagement_dir": str(eng), "staged_engagement_dir": str(staged), "audit_mode": True}
+    )
+    assert (eng / "master-report.md").read_text() == both
+
+
 def test_collect_artifacts_explorer(tmp_path: Path) -> None:
     eng = tmp_path / "eng"
     eng.mkdir()
@@ -97,7 +132,12 @@ def test_collect_artifacts_explorer(tmp_path: Path) -> None:
     jsonl_dir.mkdir(parents=True)
     (jsonl_dir / "audit.jsonl").write_text('{"kind": "llm_start"}\n', encoding="utf-8")
     engage.collect_engagement_artifacts(
-        {"engagement_dir": str(eng), "staged_engagement_dir": str(staged), "audit_mode": False}
+        {
+            "engagement_dir": str(eng),
+            "staged_engagement_dir": str(staged),
+            "audit_mode": False,
+            "manifest_file": str(tmp_path / "run" / "manifest.json"),
+        }
     )
     additions = (eng / "run-additions.md").read_text()
     assert "1 (adapter-counted)" in additions
@@ -116,6 +156,14 @@ def test_write_audit_profile_engage(tmp_path: Path) -> None:
         engage.write_audit_profile(tmp_path / "x.md", [])
     with pytest.raises(EngageError, match="does not exist"):
         engage.write_audit_profile(tmp_path / "y.md", [tmp_path / "missing.md"])
+
+
+def test_write_manifest_private(tmp_path: Path) -> None:
+    """Run manifests carry the LLM API key — they must not be world-readable."""
+    p = tmp_path / "manifest.json"
+    engage._write_manifest(p, {"status": "planned"})
+    assert p.stat().st_mode & 0o777 == 0o600
+    assert json.loads(p.read_text())["status"] == "planned"
 
 
 def test_notify(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -296,6 +344,18 @@ def test_allocate_run_number_is_unique(tmp_path: Path) -> None:
     assert (first, second) == (1, 2)
     assert (eng / "run-001-explore").is_dir()
     assert (eng / "run-002-explore").is_dir()
+
+
+def test_allocate_run_number_minimum_matches_reservation(tmp_path: Path) -> None:
+    """A resumed chain whose recorded rounds exceed the dirs on disk must get a
+    number that is BOTH reserved under the lock and correct — no orphan dirs."""
+    eng = tmp_path / "eng"
+    eng.mkdir()
+    (eng / "run-001-explore").mkdir()
+    n = engage._allocate_run_number(eng, minimum=5)
+    assert n == 5
+    assert (eng / "run-005-explore").is_dir()
+    assert sorted(p.name for p in eng.iterdir()) == ["run-001-explore", "run-005-explore"]
 
 
 def test_live_staged_path_namespacing(tmp_path: Path) -> None:
@@ -726,6 +786,16 @@ def test_coordinator_llm_raw_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(engage, "_llm_anthropic", lambda m, p, k: f"model={m}")
     ns_override = argparse.Namespace(llm="claude-x", llm_api_base=None, llm_api_key="k", coordinator_llm="claude-coord")
     assert engage._coordinator_llm_raw("p", ns_override) == "model=claude-coord"
+
+    # LiteLLM-style provider-prefixed Claude id (the documented config.toml
+    # format) routes to the direct Anthropic call with the prefix stripped.
+    ns_prefixed = argparse.Namespace(
+        llm="anthropic/claude-haiku-4-5-20251001",
+        llm_api_base=None,
+        llm_api_key="k",
+        coordinator_llm=None,
+    )
+    assert engage._coordinator_llm_raw("p", ns_prefixed) == "model=claude-haiku-4-5-20251001"
 
 
 def test_coordinator_call_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
