@@ -135,7 +135,8 @@ async def test_finish_scan_rejects_oversized_final_fields() -> None:
         ctx,
         json.dumps(
             {
-                "executive_summary": "x" * 2_000,
+                # Must exceed _FINAL_FIELD_MAX_CHARS (3_500) in finish/tool.py.
+                "executive_summary": "x" * 4_000,
                 "methodology": "x",
                 "technical_analysis": "x",
                 "recommendations": "x",

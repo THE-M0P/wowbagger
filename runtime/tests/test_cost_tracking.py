@@ -126,6 +126,12 @@ def test_cost_callback_estimates_cost_with_provider_prefixed_model() -> None:
 
     with (
         patch("strix.report.state.get_global_report_state", return_value=report_state),
+        # Hermetic: name resolution reads litellm's cost map, which drifts
+        # between releases; pin the resolved name the fake prices.
+        patch(
+            "strix.report.state.resolve_litellm_model",
+            return_value="openrouter/anthropic/claude-sonnet-4.5",
+        ),
         patch("litellm.completion_cost", side_effect=fake_completion_cost),
     ):
         litellm_cost_callback(kwargs, response)

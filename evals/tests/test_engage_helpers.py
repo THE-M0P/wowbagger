@@ -761,7 +761,9 @@ def test_llm_anthropic_and_openai_compat(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_coordinator_llm_raw_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
-    ns = argparse.Namespace(llm="claude-x", llm_api_base=None, llm_api_key="k", coordinator_llm=None)
+    # llm_api_base must be set explicitly: without it (and without an ambient
+    # LLM_API_BASE) the claude-* name dispatches to a real Anthropic API call.
+    ns = argparse.Namespace(llm="claude-x", llm_api_base="http://fake:8080/v1", llm_api_key="k", coordinator_llm=None)
     with pytest.raises(EngageError, match="set --llm or --coordinator-llm"):
         engage._coordinator_llm_raw("p", argparse.Namespace(llm=None, llm_api_base=None, llm_api_key=None, coordinator_llm=None))
 

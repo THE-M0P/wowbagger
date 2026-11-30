@@ -10,11 +10,32 @@ from strix.report.usage import LLMUsageLedger
 
 
 def test_resolves_common_bare_model_names() -> None:
+    # Hermetic: the resolver reads litellm's cost map, whose contents (and the
+    # set of gateway entries sharing a model name) drift between litellm
+    # releases. Pin a minimal map so resolution is deterministic.
     resolve_litellm_model.cache_clear()
-    assert resolve_litellm_model("deepseek-v4-flash") == "deepseek/deepseek-v4-flash"
-    assert resolve_litellm_model("openai/deepseek-v4-flash") == "deepseek/deepseek-v4-flash"
-    assert resolve_litellm_model("grok-4.5") == "xai/grok-4.5"
-    assert resolve_litellm_model("MiniMax-M3") == "minimax/MiniMax-M3"
+    fake_map = {
+        "deepseek/deepseek-v4-flash": {
+            "litellm_provider": "deepseek",
+            "input_cost_per_token": 1e-06,
+            "output_cost_per_token": 2e-06,
+        },
+        "xai/grok-4.5": {
+            "litellm_provider": "xai",
+            "input_cost_per_token": 2e-06,
+            "output_cost_per_token": 6e-06,
+        },
+        "minimax/MiniMax-M3": {
+            "litellm_provider": "minimax",
+            "input_cost_per_token": 1e-06,
+            "output_cost_per_token": 3e-06,
+        },
+    }
+    with patch.object(litellm, "model_cost", fake_map):
+        assert resolve_litellm_model("deepseek-v4-flash") == "deepseek/deepseek-v4-flash"
+        assert resolve_litellm_model("openai/deepseek-v4-flash") == "deepseek/deepseek-v4-flash"
+        assert resolve_litellm_model("grok-4.5") == "xai/grok-4.5"
+        assert resolve_litellm_model("MiniMax-M3") == "minimax/MiniMax-M3"
 
 
 def test_resolver_returns_none_for_unresolvable_model() -> None:

@@ -54,6 +54,7 @@ def _settings() -> Any:
             extra_headers=None,
         ),
         runtime=types.SimpleNamespace(max_context_images=3),
+        context=types.SimpleNamespace(wrap_up_at_pressure=0.85),
     )
 
 

@@ -6,7 +6,7 @@ import json
 from typing import TYPE_CHECKING
 
 import pytest
-from pydantic import AliasChoices, Field, ValidationError
+from pydantic import AliasChoices, BaseModel, Field, ValidationError
 from pydantic.fields import FieldInfo
 
 from strix.config import loader
@@ -17,35 +17,23 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-_LLM_ENV_KEYS = [
-    "STRIX_LLM",
-    "LLM_API_KEY",
-    "OPENAI_API_KEY",
-    "LLM_API_BASE",
-    "OPENAI_API_BASE",
-    "OPENAI_BASE_URL",
-    "LITELLM_BASE_URL",
-    "OLLAMA_API_BASE",
-    "STRIX_REASONING_EFFORT",
-    "STRIX_FORCE_REQUIRED_TOOL_CHOICE",
-    "LLM_TIMEOUT",
-    "SEARXNG_URL",
-    "SEARXNG_TIMEOUT",
-    "SEARXNG_MAX_RESULTS",
-    "PERPLEXITY_API_KEY",
-    # RuntimeSettings
-    "STRIX_IMAGE",
-    "STRIX_RUNTIME_BACKEND",
-    # TelemetrySettings
-    "STRIX_TELEMETRY",
-]
-
-
 @pytest.fixture(autouse=True)
 def _reset_loader_state(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Reset module globals and clear known env vars for deterministic runs."""
-    for key in _LLM_ENV_KEYS:
-        monkeypatch.delenv(key, raising=False)
+    """Reset module globals and clear env vars for deterministic runs.
+
+    The env keys are derived from the Settings model (the same alias
+    collection persist_current() uses) rather than listed by hand, so new
+    settings fields can't leak ambient values (e.g. TAVILY_API_KEY) into a
+    test's environment.
+    """
+    settings = loader.load_settings()
+    for sub_name in type(settings).model_fields:
+        sub_model = getattr(settings, sub_name)
+        if not isinstance(sub_model, BaseModel):
+            continue
+        for finfo in type(sub_model).model_fields.values():
+            for alias in loader._aliases_for(finfo):
+                monkeypatch.delenv(alias.upper(), raising=False)
     monkeypatch.setattr(loader, "_cached", None)
     monkeypatch.setattr(loader, "_override", None)
 
