@@ -105,18 +105,28 @@ def env(tmp_path: Path):
 
 def _run(env: dict, capsys, rounds: int = 3, stop_on_dry: int = 2) -> int:
     parser = engage.build_parser()
-    args = parser.parse_args([
-        "run",
-        "--mode", "target",
-        "--target", "http://example.com",
-        "--instructions", str(env["instructions"]),
-        "--engagement", str(env["engagement"]),
-        "--specialist-pack", str(env["pack"]),
-        "--strix", str(env["fake"]),
-        "--rounds", str(rounds),
-        "--stop-on-dry-runs", str(stop_on_dry),
-        "--no-notify",
-    ])
+    args = parser.parse_args(
+        [
+            "run",
+            "--mode",
+            "target",
+            "--target",
+            "http://example.com",
+            "--instructions",
+            str(env["instructions"]),
+            "--engagement",
+            str(env["engagement"]),
+            "--specialist-pack",
+            str(env["pack"]),
+            "--strix",
+            str(env["fake"]),
+            "--rounds",
+            str(rounds),
+            "--stop-on-dry-runs",
+            str(stop_on_dry),
+            "--no-notify",
+        ]
+    )
     return engage.run_chain(args)
 
 
@@ -141,7 +151,10 @@ def test_dry_rounds_skip_audit_until_threshold(env, capsys):
     assert "Audited by fake." in master
 
     # Preflight runs for the first invocation only.
-    log = [json.loads(line) for line in (eng / "fake-strix-env.log").read_text().splitlines()]
+    log = [
+        json.loads(line)
+        for line in (eng / "fake-strix-env.log").read_text().splitlines()
+    ]
     assert [e["audit_mode"] for e in log] == [False, False, True]
     assert log[0]["skip_preflight"] is None
     assert log[1]["skip_preflight"] == "1"
@@ -156,8 +169,10 @@ def test_findings_reset_streak_and_run_audit(env, capsys, tmp_path):
     env["engagement"].mkdir(parents=True)
     log = env["engagement"] / "fake-strix-env.log"
     log.write_text(
-        json.dumps({"audit_mode": False, "skip_preflight": None}) + "\n"
-        + json.dumps({"audit_mode": False, "skip_preflight": "1"}) + "\n"
+        json.dumps({"audit_mode": False, "skip_preflight": None})
+        + "\n"
+        + json.dumps({"audit_mode": False, "skip_preflight": "1"})
+        + "\n"
     )
     rc = _run(env, capsys, rounds=2, stop_on_dry=3)
     out = capsys.readouterr().out
@@ -212,14 +227,18 @@ def test_chain_uses_persistent_sandbox(env, capsys, monkeypatch):
     """Every run shares one session key + Caido reuse; clean end tears down."""
     reaped: list[tuple[str, float]] = []
     torn_down: list[str] = []
-    monkeypatch.setattr(engage, "_reap_stale_sandbox", lambda k, t, *a: reaped.append((k, t)))
+    monkeypatch.setattr(
+        engage, "_reap_stale_sandbox", lambda k, t, *a: reaped.append((k, t))
+    )
     monkeypatch.setattr(engage, "_teardown_sandbox", lambda k, *a: torn_down.append(k))
 
     # Pre-seed findings so both rounds run an audit (full E/A/E/A sequence).
     env["engagement"].mkdir(parents=True)
     (env["engagement"] / "fake-strix-env.log").write_text(
-        json.dumps({"audit_mode": False, "skip_preflight": None}) + "\n"
-        + json.dumps({"audit_mode": False, "skip_preflight": "1"}) + "\n"
+        json.dumps({"audit_mode": False, "skip_preflight": None})
+        + "\n"
+        + json.dumps({"audit_mode": False, "skip_preflight": "1"})
+        + "\n"
     )
 
     rc = _run(env, capsys, rounds=2, stop_on_dry=3)
@@ -229,7 +248,10 @@ def test_chain_uses_persistent_sandbox(env, capsys, monkeypatch):
     assert reaped == [(expected_key, 24.0)]
     assert torn_down == [expected_key]
 
-    log = [json.loads(line) for line in (env["engagement"] / "fake-strix-env.log").read_text().splitlines()]
+    log = [
+        json.loads(line)
+        for line in (env["engagement"] / "fake-strix-env.log").read_text().splitlines()
+    ]
     runs = log[2:]  # skip the two pre-seeded lines
     assert [e["audit_mode"] for e in runs] == [False, True, False, True]
     # Same session key on every run of the chain...

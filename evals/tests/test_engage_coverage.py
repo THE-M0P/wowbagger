@@ -28,13 +28,20 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # ---------------------------------------------------------------------------
 
 
-def _fake_exec_out(monkeypatch: pytest.MonkeyPatch, *, stdout: Any = "", rc: int = 0,
-                   raise_oserror: bool = False) -> None:
+def _fake_exec_out(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    stdout: Any = "",
+    rc: int = 0,
+    raise_oserror: bool = False,
+) -> None:
     """Point engage.subprocess.run at a canned response."""
+
     def fake_run(argv, **kw):
         if raise_oserror:
             raise OSError("docker missing")
         return subprocess.CompletedProcess(argv, rc, stdout=stdout, stderr="")
+
     monkeypatch.setattr(engage.subprocess, "run", fake_run)
 
 
@@ -50,18 +57,23 @@ def test_caido_exec_error_paths(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_caido_exec_bytes_stdout(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_run(argv, **kw):
         return subprocess.CompletedProcess(argv, 0, stdout=b'{"ok": true}', stderr=b"")
+
     monkeypatch.setattr(engage.subprocess, "run", fake_run)
     assert engage._caido_exec("cid", "raw-body", None) == {"ok": True}
 
 
 def test_caido_login_paths(monkeypatch: pytest.MonkeyPatch) -> None:
-    payloads = iter([
-        None,  # _caido_exec returned nothing
-        {"data": {"loginAsGuest": None}},  # malformed
-        {"data": {"loginAsGuest": {"token": {"accessToken": "tok-1"}}}},
-    ])
+    payloads = iter(
+        [
+            None,  # _caido_exec returned nothing
+            {"data": {"loginAsGuest": None}},  # malformed
+            {"data": {"loginAsGuest": {"token": {"accessToken": "tok-1"}}}},
+        ]
+    )
+
     def fake_exec(cid, body, token):
         return next(payloads)
+
     monkeypatch.setattr(engage, "_caido_exec", fake_exec)
     assert engage._caido_login("cid") is None
     assert engage._caido_login("cid") is None
@@ -72,6 +84,7 @@ def test_caido_pick_project_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     def run_case(resp):
         def fake_exec(cid, body, token):
             return resp
+
         monkeypatch.setattr(engage, "_caido_exec", fake_exec)
         return engage._caido_pick_project("cid", "tok")
 
@@ -79,34 +92,56 @@ def test_caido_pick_project_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     assert run_case({"data": {}}) is None
     assert run_case({"data": {"projects": []}}) is None
     # 'sandbox' wins even when another project is newer
-    assert run_case({"data": {"projects": [
-        {"id": "p1", "name": "other", "createdAt": "2026-02-02"},
-        {"id": "p2", "name": "sandbox", "createdAt": "2026-01-01"},
-    ]}}) == ("p2", "sandbox")
+    assert run_case(
+        {
+            "data": {
+                "projects": [
+                    {"id": "p1", "name": "other", "createdAt": "2026-02-02"},
+                    {"id": "p2", "name": "sandbox", "createdAt": "2026-01-01"},
+                ]
+            }
+        }
+    ) == ("p2", "sandbox")
     # no 'sandbox' → most recent by createdAt, name falls back to "project"
-    assert run_case({"data": {"projects": [
-        {"id": "p1", "createdAt": "2026-01-01"},
-        {"id": "p2", "createdAt": "2026-02-02"},
-    ]}}) == ("p2", "project")
+    assert run_case(
+        {
+            "data": {
+                "projects": [
+                    {"id": "p1", "createdAt": "2026-01-01"},
+                    {"id": "p2", "createdAt": "2026-02-02"},
+                ]
+            }
+        }
+    ) == ("p2", "project")
 
 
 def test_caido_fetch_requests_pagination(monkeypatch: pytest.MonkeyPatch) -> None:
     def run_case(responses):
         calls = {"n": 0}
+
         def fake_exec(cid, body, token):
             calls["n"] += 1
             return responses[min(calls["n"], len(responses)) - 1]
+
         monkeypatch.setattr(engage, "_caido_exec", fake_exec)
         return engage._caido_fetch_requests("cid", "tok", "proj"), calls["n"]
 
-    page1 = {"data": {"requests": {
-        "edges": [{"node": {"id": "n1"}}],
-        "pageInfo": {"hasNextPage": True, "endCursor": "c1"},
-    }}}
-    page2 = {"data": {"requests": {
-        "edges": [{"node": {"id": "n2"}}],
-        "pageInfo": {"hasNextPage": False, "endCursor": None},
-    }}}
+    page1 = {
+        "data": {
+            "requests": {
+                "edges": [{"node": {"id": "n1"}}],
+                "pageInfo": {"hasNextPage": True, "endCursor": "c1"},
+            }
+        }
+    }
+    page2 = {
+        "data": {
+            "requests": {
+                "edges": [{"node": {"id": "n2"}}],
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+            }
+        }
+    }
     nodes, n = run_case([page1, page2])
     assert [x["id"] for x in nodes] == ["n1", "n2"]
     assert n == 2
@@ -118,8 +153,18 @@ def test_caido_fetch_requests_pagination(monkeypatch: pytest.MonkeyPatch) -> Non
     nodes, n = run_case([{"data": {}}])
     assert nodes == [] and n == 1
     # hasNextPage true but no endCursor stops the loop
-    nodes, n = run_case([{"data": {"requests": {
-        "edges": [], "pageInfo": {"hasNextPage": True, "endCursor": None}}}}])
+    nodes, n = run_case(
+        [
+            {
+                "data": {
+                    "requests": {
+                        "edges": [],
+                        "pageInfo": {"hasNextPage": True, "endCursor": None},
+                    }
+                }
+            }
+        ]
+    )
     assert nodes == [] and n == 1
 
 
@@ -127,16 +172,26 @@ def test_caido_node_to_har_variants() -> None:
     assert engage._caido_node_to_har({}) is None
     # TLS default port is omitted from the URL; non-default ports are kept
     node = {
-        "host": "example.com", "port": 443, "isTls": True, "path": "/a", "query": "x=1&y=2",
-        "method": "GET", "createdAt": "2026-01-01T00:00:00Z",
+        "host": "example.com",
+        "port": 443,
+        "isTls": True,
+        "path": "/a",
+        "query": "x=1&y=2",
+        "method": "GET",
+        "createdAt": "2026-01-01T00:00:00Z",
         "raw": b"GET /a HTTP/1.1\r\nHost: example.com\r\n\r\nbody",
-        "response": {"statusCode": 200, "roundtripTime": 5, "raw": b"HTTP/1.1 200 OK\r\n\r\nok"},
+        "response": {
+            "statusCode": 200,
+            "roundtripTime": 5,
+            "raw": b"HTTP/1.1 200 OK\r\n\r\nok",
+        },
     }
     entry = engage._caido_node_to_har(node)
     assert entry is not None
     assert entry["request"]["url"] == "https://example.com/a?x=1&y=2"
     assert entry["request"]["queryString"] == [
-        {"name": "x", "value": "1"}, {"name": "y", "value": "2"},
+        {"name": "x", "value": "1"},
+        {"name": "y", "value": "2"},
     ]
     assert entry["request"]["headers"][0] == {"name": "Host", "value": "example.com"}
     assert entry["request"]["postData"]["text"] == "body"
@@ -152,12 +207,17 @@ def test_caido_node_to_har_variants() -> None:
     assert entry3["request"]["url"] == "http://h/"
 
 
-def test_export_caido_logs_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_export_caido_logs_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     eng = tmp_path / "eng"
     eng.mkdir()
 
     def fake_exec(*a, **k):
-        raise AssertionError("_caido_exec should not be called with explicit containers")
+        raise AssertionError(
+            "_caido_exec should not be called with explicit containers"
+        )
+
     monkeypatch.setattr(engage, "_caido_exec", fake_exec)
 
     # Disabled via env
@@ -180,9 +240,14 @@ def test_export_caido_logs_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert not (eng / "caido").exists()
 
     # Success: one request exported to a .har
-    monkeypatch.setattr(engage, "_caido_pick_project", lambda cid, tok: ("pid", "my proj!"))
-    monkeypatch.setattr(engage, "_caido_fetch_requests",
-                        lambda cid, tok, pid: [{"host": "example.com", "method": "GET"}])
+    monkeypatch.setattr(
+        engage, "_caido_pick_project", lambda cid, tok: ("pid", "my proj!")
+    )
+    monkeypatch.setattr(
+        engage,
+        "_caido_fetch_requests",
+        lambda cid, tok, pid: [{"host": "example.com", "method": "GET"}],
+    )
     engage._export_caido_logs("key", eng, containers=["cid1"])
     har_files = list((eng / "caido").glob("*.har"))
     assert len(har_files) == 1
@@ -193,6 +258,7 @@ def test_export_caido_logs_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     # Exception mid-export is swallowed (best effort)
     def boom(cid, tok, pid):
         raise RuntimeError("boom")
+
     monkeypatch.setattr(engage, "_caido_fetch_requests", boom)
     engage._export_caido_logs("key", eng, containers=["cid1"])  # must not raise
     out = capsys.readouterr().out
@@ -227,14 +293,23 @@ def test_container_age_hours_paths(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_reap_stale_sandbox(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     calls: list[list[str]] = []
-    monkeypatch.setattr(engage.subprocess, "run",
-                        lambda argv, **k: calls.append(list(argv)) or subprocess.CompletedProcess(argv, 0, stdout="", stderr=""))
-    monkeypatch.setattr(engage, "_docker_session_containers", lambda k: ["fresh", "old"])
+    monkeypatch.setattr(
+        engage.subprocess,
+        "run",
+        lambda argv, **k: calls.append(list(argv))
+        or subprocess.CompletedProcess(argv, 0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(
+        engage, "_docker_session_containers", lambda k: ["fresh", "old"]
+    )
     ages = {"fresh": 0.5, "old": 10.0}
     monkeypatch.setattr(engage, "_container_age_hours", lambda cid: ages[cid])
     exported = []
-    monkeypatch.setattr(engage, "_export_caido_logs",
-                        lambda key, eng, containers=None: exported.extend(containers or []))
+    monkeypatch.setattr(
+        engage,
+        "_export_caido_logs",
+        lambda key, eng, containers=None: exported.extend(containers or []),
+    )
 
     # No dir: fresh kept, stale removed
     engage._reap_stale_sandbox("key", 5.0)
@@ -254,10 +329,16 @@ def test_teardown_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     state_dir.mkdir(parents=True)
     (state_dir / "key.json").write_text("{}")
     monkeypatch.setattr(engage, "_STRIX_HOME", tmp_path)
-    monkeypatch.setattr(engage, "_docker_session_containers", lambda k: ["cid1", "cid2"])
+    monkeypatch.setattr(
+        engage, "_docker_session_containers", lambda k: ["cid1", "cid2"]
+    )
     calls: list[list[str]] = []
-    monkeypatch.setattr(engage.subprocess, "run",
-                        lambda argv, **k: calls.append(list(argv)) or subprocess.CompletedProcess(argv, 0, stdout="", stderr=""))
+    monkeypatch.setattr(
+        engage.subprocess,
+        "run",
+        lambda argv, **k: calls.append(list(argv))
+        or subprocess.CompletedProcess(argv, 0, stdout="", stderr=""),
+    )
     monkeypatch.setattr(engage, "_export_caido_logs", lambda *a, **k: None)
 
     engage._teardown_sandbox("key", tmp_path / "eng")
@@ -331,17 +412,29 @@ def test_run_strix_rejects_nonempty_run_dir(tmp_path: Path) -> None:
     (run_dir / "stale.txt").write_text("x")
     with pytest.raises(engage.EngageError, match="explore dir already exists"):
         engage._run_strix(
-            run_dir, mode="target", target_url="http://x",
-            instructions_file=env["instructions"], engagement_dir=env["eng"],
-            specialist_pack=env["pack"], strix=env["strix"], max_turns=1,
-            audit_mode=False, common_kwargs={},
+            run_dir,
+            mode="target",
+            target_url="http://x",
+            instructions_file=env["instructions"],
+            engagement_dir=env["eng"],
+            specialist_pack=env["pack"],
+            strix=env["strix"],
+            max_turns=1,
+            audit_mode=False,
+            common_kwargs={},
         )
     with pytest.raises(engage.EngageError, match="audit dir already exists"):
         engage._run_strix(
-            run_dir, mode="target", target_url="http://x",
-            instructions_file=env["instructions"], engagement_dir=env["eng"],
-            specialist_pack=env["pack"], strix=env["strix"], max_turns=1,
-            audit_mode=True, common_kwargs={},
+            run_dir,
+            mode="target",
+            target_url="http://x",
+            instructions_file=env["instructions"],
+            engagement_dir=env["eng"],
+            specialist_pack=env["pack"],
+            strix=env["strix"],
+            max_turns=1,
+            audit_mode=True,
+            common_kwargs={},
         )
 
 
@@ -350,17 +443,26 @@ def test_run_strix_env_matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     a hostname skips NO_PROXY_EXTRA."""
     env = _run_strix_env(tmp_path)
     argvs: list[list[str]] = []
-    monkeypatch.setattr(engage.subprocess, "run",
-                        lambda argv, **k: argvs.append(list(argv)) or subprocess.CompletedProcess(argv, 0, stdout="", stderr=""))
+    monkeypatch.setattr(
+        engage.subprocess,
+        "run",
+        lambda argv, **k: argvs.append(list(argv))
+        or subprocess.CompletedProcess(argv, 0, stdout="", stderr=""),
+    )
     monkeypatch.setenv("TAVILY_API_KEY", "tav-key")
     monkeypatch.setenv("SEARXNG_URL", "http://searxng.local")
     monkeypatch.setattr(engage, "_NUCLEI_TEMPLATES_DIR", tmp_path / "nuclei")
     (tmp_path / "nuclei").mkdir()
 
     plan = engage._run_strix(
-        env["eng"] / "run-001-explore", mode="target", target_url="http:///no-host",
-        instructions_file=env["instructions"], engagement_dir=env["eng"],
-        specialist_pack=env["pack"], strix=env["strix"], max_turns=7,
+        env["eng"] / "run-001-explore",
+        mode="target",
+        target_url="http:///no-host",
+        instructions_file=env["instructions"],
+        engagement_dir=env["eng"],
+        specialist_pack=env["pack"],
+        strix=env["strix"],
+        max_turns=7,
         audit_mode=False,
         common_kwargs={
             "scan_mode": "quick",
@@ -399,16 +501,23 @@ def test_run_strix_env_matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 
     # A URL with a hostname sets the no-proxy extra
     plan2 = engage._run_strix(
-        env["eng"] / "run-002-explore", mode="target", target_url="http://app.example:8080",
-        instructions_file=env["instructions"], engagement_dir=env["eng"],
-        specialist_pack=env["pack"], strix=env["strix"], max_turns=7,
+        env["eng"] / "run-002-explore",
+        mode="target",
+        target_url="http://app.example:8080",
+        instructions_file=env["instructions"],
+        engagement_dir=env["eng"],
+        specialist_pack=env["pack"],
+        strix=env["strix"],
+        max_turns=7,
         audit_mode=False,
         common_kwargs={"sandbox_network": "net1"},
     )
     assert plan2["strix_env"]["STRIX_SANDBOX_NO_PROXY_EXTRA"] == "app.example"
 
 
-def test_run_strix_log_open_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_run_strix_log_open_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import builtins
 
     env = _run_strix_env(tmp_path)
@@ -419,13 +528,20 @@ def test_run_strix_log_open_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         if str(path).endswith("strix.stdout.log"):
             raise OSError("disk full")
         return original_open(path, *a, **k)
+
     monkeypatch.setattr(builtins, "open", fake_open)
     with pytest.raises(engage.EngageError, match="could not open strix logs"):
         engage._run_strix(
-            run_dir, mode="target", target_url="http://x",
-            instructions_file=env["instructions"], engagement_dir=env["eng"],
-            specialist_pack=env["pack"], strix=env["strix"], max_turns=1,
-            audit_mode=False, common_kwargs={},
+            run_dir,
+            mode="target",
+            target_url="http://x",
+            instructions_file=env["instructions"],
+            engagement_dir=env["eng"],
+            specialist_pack=env["pack"],
+            strix=env["strix"],
+            max_turns=1,
+            audit_mode=False,
+            common_kwargs={},
         )
 
 
@@ -444,7 +560,12 @@ def _chain_env(tmp_path: Path) -> dict:
     (pack / "templates" / "run-additions.md").write_text("# Additions\n")
     instructions = tmp_path / "instructions.md"
     instructions.write_text("# I\n")
-    return {"pack": pack, "instructions": instructions, "strix": tmp_path / "strix", "tmp": tmp_path}
+    return {
+        "pack": pack,
+        "instructions": instructions,
+        "strix": tmp_path / "strix",
+        "tmp": tmp_path,
+    }
 
 
 def _chain_ns(env: dict, **overrides: Any) -> Namespace:
@@ -485,7 +606,9 @@ def chain_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     monkeypatch.setattr(engage, "_DEFAULT_SPECIALIST_PACK", env["pack"])
     monkeypatch.setattr(engage, "_reap_stale_sandbox", lambda *a: None)
     torn_down = []
-    monkeypatch.setattr(engage, "_teardown_sandbox", lambda key, *a: torn_down.append(key))
+    monkeypatch.setattr(
+        engage, "_teardown_sandbox", lambda key, *a: torn_down.append(key)
+    )
     env["torn_down"] = torn_down
     return env
 
@@ -500,9 +623,13 @@ def _install_fake_run_one(monkeypatch: pytest.MonkeyPatch, fake) -> list:
         calls.append(rec)
         result = fake(rec)
         run_dir.mkdir(parents=True, exist_ok=True)
-        (run_dir / "manifest.json").write_text(json.dumps({
-            "status": result.get("status", "completed"),
-        }))
+        (run_dir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "status": result.get("status", "completed"),
+                }
+            )
+        )
         return result
 
     monkeypatch.setattr(engage, "_build_and_run_target", builder)
@@ -551,8 +678,11 @@ def test_run_chain_invalid_ttl_env_uses_default(chain_env, monkeypatch, capsys) 
     env = chain_env
     calls = _install_fake_run_one(monkeypatch, lambda rec: {"status": "completed"})
     monkeypatch.setenv("STRIX_SANDBOX_TTL_HOURS", "not-a-number")
-    monkeypatch.setattr(engage, "_reap_stale_sandbox",
-                        lambda key, ttl, eng=None: calls.append({"ttl": ttl}))
+    monkeypatch.setattr(
+        engage,
+        "_reap_stale_sandbox",
+        lambda key, ttl, eng=None: calls.append({"ttl": ttl}),
+    )
     ns = _chain_ns(env)
     ns.engagement.mkdir(parents=True, exist_ok=True)
     assert engage.run_chain(ns) == 0
@@ -560,7 +690,9 @@ def test_run_chain_invalid_ttl_env_uses_default(chain_env, monkeypatch, capsys) 
     assert isinstance(ttl, float) and ttl > 0
 
 
-def test_run_chain_corrupt_state_fresh_chain_starts_fresh(chain_env, monkeypatch, capsys) -> None:
+def test_run_chain_corrupt_state_fresh_chain_starts_fresh(
+    chain_env, monkeypatch, capsys
+) -> None:
     env = chain_env
     calls = _install_fake_run_one(monkeypatch, lambda rec: {"status": "completed"})
     eng = env["strix"].parent / "eng"
@@ -578,12 +710,15 @@ def test_run_chain_explore_error_and_failure(chain_env, monkeypatch, capsys) -> 
 
     def raising(rec):
         raise RuntimeError("exploded")
+
     _install_fake_run_one(monkeypatch, raising)
     assert engage.run_chain(_chain_ns(env)) == 1
     out = capsys.readouterr().out
     assert "explore" in out and "ERROR" in out
 
-    _install_fake_run_one(monkeypatch, lambda rec: {"status": "failed", "strix_returncode": 3})
+    _install_fake_run_one(
+        monkeypatch, lambda rec: {"status": "failed", "strix_returncode": 3}
+    )
     assert engage.run_chain(_chain_ns(env)) == 1
     assert "strix_returncode=3" in capsys.readouterr().out
 
@@ -595,6 +730,7 @@ def test_run_chain_audit_error_and_failure(chain_env, monkeypatch, capsys) -> No
         if not rec["audit_mode"]:
             return _explore_result(rec)
         raise RuntimeError("audit exploded")
+
     _install_fake_run_one(monkeypatch, audit_raising)
     assert engage.run_chain(_chain_ns(env)) == 1
     out = capsys.readouterr().out
@@ -604,6 +740,7 @@ def test_run_chain_audit_error_and_failure(chain_env, monkeypatch, capsys) -> No
         if not rec["audit_mode"]:
             return _explore_result(rec)
         return {"status": "failed", "strix_returncode": 4}
+
     _install_fake_run_one(monkeypatch, audit_failed)
     assert engage.run_chain(_chain_ns(env)) == 1
     assert "strix_returncode=4" in capsys.readouterr().out
@@ -646,14 +783,23 @@ def test_run_chain_resume_audit_paths(chain_env, monkeypatch, capsys) -> None:
 
     def reset_prior_chain() -> None:
         # Prior chain: explore-001 completed, audit failed, 0 rounds completed.
-        for label, status in (("run-001-explore", "completed"), ("run-001-audit", "failed")):
+        for label, status in (
+            ("run-001-explore", "completed"),
+            ("run-001-audit", "failed"),
+        ):
             d = eng / label
             d.mkdir(parents=True, exist_ok=True)
             (d / "manifest.json").write_text(json.dumps({"status": status}))
-        (eng / "chain-state.json").write_text(json.dumps({
-            "exhausted": [], "current": None, "rounds_by_specialist": {},
-            "run_chains": {"default": {"completed_rounds": 0, "dry_streak": 0}},
-        }))
+        (eng / "chain-state.json").write_text(
+            json.dumps(
+                {
+                    "exhausted": [],
+                    "current": None,
+                    "rounds_by_specialist": {},
+                    "run_chains": {"default": {"completed_rounds": 0, "dry_streak": 0}},
+                }
+            )
+        )
         (eng / "run-additions.md").write_text("- [pending-audit] f\n")
 
     reset_prior_chain()
@@ -669,7 +815,9 @@ def test_run_chain_resume_audit_paths(chain_env, monkeypatch, capsys) -> None:
 
     # Audit fails → rc 1
     reset_prior_chain()
-    _install_fake_run_one(monkeypatch, lambda rec: {"status": "failed", "strix_returncode": 9})
+    _install_fake_run_one(
+        monkeypatch, lambda rec: {"status": "failed", "strix_returncode": 9}
+    )
     assert engage.run_chain(_chain_ns(env, resume=True)) == 1
     assert "strix_returncode=9" in capsys.readouterr().out
 
@@ -678,6 +826,7 @@ def test_run_chain_resume_audit_paths(chain_env, monkeypatch, capsys) -> None:
 
     def audit_raising(rec):
         raise RuntimeError("audit boom")
+
     _install_fake_run_one(monkeypatch, audit_raising)
     assert engage.run_chain(_chain_ns(env, resume=True)) == 1
     out = capsys.readouterr().out
@@ -687,8 +836,10 @@ def test_run_chain_resume_audit_paths(chain_env, monkeypatch, capsys) -> None:
     reset_prior_chain()
     _install_fake_run_one(monkeypatch, lambda rec: {"status": "completed"})
     original_rmtree = engage.shutil.rmtree
+
     def boom_rmtree(path, **k):
         raise OSError("busy")
+
     monkeypatch.setattr(engage.shutil, "rmtree", boom_rmtree)
     try:
         assert engage.run_chain(_chain_ns(env, resume=True)) == 0
@@ -741,7 +892,9 @@ MANIFEST = {
 }
 
 
-def _orch_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, specialists: dict | None = None) -> dict:
+def _orch_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, specialists: dict | None = None
+) -> dict:
     env = _chain_env(tmp_path)
     # Profile files referenced by MANIFEST — _make_specialist_pack copies them.
     (env["pack"] / "profiles" / "e.md").write_text("# E\n")
@@ -752,12 +905,16 @@ def _orch_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, specialists: dict
     env["engagement"] = eng
     monkeypatch.setattr(engage, "_reap_stale_sandbox", lambda *a: None)
     torn_down = []
-    monkeypatch.setattr(engage, "_teardown_sandbox", lambda key, *a: torn_down.append(key))
+    monkeypatch.setattr(
+        engage, "_teardown_sandbox", lambda key, *a: torn_down.append(key)
+    )
     env["torn_down"] = torn_down
     return env
 
 
-def test_orchestrate_validation_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_orchestrate_validation_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     env = _orch_env(tmp_path, monkeypatch)
 
     # No strix
@@ -788,57 +945,85 @@ def test_orchestrate_validation_failures(tmp_path: Path, monkeypatch: pytest.Mon
     assert "could not read" in capsys.readouterr().err
 
 
-def test_orchestrate_all_exhausted_completes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_orchestrate_all_exhausted_completes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     env = _orch_env(tmp_path, monkeypatch)
-    (env["engagement"] / "chain-state.json").write_text(json.dumps({
-        "exhausted": ["alpha", "beta"], "current": None,
-        "rounds_by_specialist": {"alpha": 1, "beta": 1},
-    }))
+    (env["engagement"] / "chain-state.json").write_text(
+        json.dumps(
+            {
+                "exhausted": ["alpha", "beta"],
+                "current": None,
+                "rounds_by_specialist": {"alpha": 1, "beta": 1},
+            }
+        )
+    )
     calls = []
-    monkeypatch.setattr(engage, "run_chain",
-                        lambda ns: calls.append(ns.chain_state_key) or 0)
+    monkeypatch.setattr(
+        engage, "run_chain", lambda ns: calls.append(ns.chain_state_key) or 0
+    )
     assert engage.run_orchestrate(_orch_ns(env)) == 0
     assert "all specialists exhausted" in capsys.readouterr().out
     assert calls == []  # no chain needed
 
 
-def test_orchestrate_start_with_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_orchestrate_start_with_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     env = _orch_env(tmp_path, monkeypatch)
     monkeypatch.setattr(engage, "run_chain", lambda ns: 0)
     assert engage.run_orchestrate(_orch_ns(env, start_with="nope")) == 2
     assert "unknown specialist" in capsys.readouterr().err
 
 
-def test_orchestrate_coordinator_error_aborts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_orchestrate_coordinator_error_aborts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     env = _orch_env(tmp_path, monkeypatch)
-    monkeypatch.setattr(engage, "_coordinator_call",
-                        lambda *a, **k: (_ for _ in ()).throw(engage.EngageError("llm down")))
+    monkeypatch.setattr(
+        engage,
+        "_coordinator_call",
+        lambda *a, **k: (_ for _ in ()).throw(engage.EngageError("llm down")),
+    )
     assert engage.run_orchestrate(_orch_ns(env)) == 1
     assert "coordinator error" in capsys.readouterr().out
 
 
-def test_orchestrate_coordinator_offers_nothing_stops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_orchestrate_coordinator_offers_nothing_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     """Batch filtered to empty (coordinator only offers exhausted/unknown
     keys) → orchestration completes cleanly."""
     env = _orch_env(tmp_path, monkeypatch)
+
     # First call: only offer a specialist that the filter will drop
     def fake_coordinator(*a, **k):
         return "beta"
+
     monkeypatch.setattr(engage, "_coordinator_call", fake_coordinator)
     # Pre-exhaust beta so the only offer gets filtered out
-    (env["engagement"] / "chain-state.json").write_text(json.dumps({
-        "exhausted": ["beta"], "current": None, "rounds_by_specialist": {"beta": 2},
-    }))
+    (env["engagement"] / "chain-state.json").write_text(
+        json.dumps(
+            {
+                "exhausted": ["beta"],
+                "current": None,
+                "rounds_by_specialist": {"beta": 2},
+            }
+        )
+    )
     monkeypatch.setattr(engage, "run_chain", lambda ns: 0)
     assert engage.run_orchestrate(_orch_ns(env)) == 0
     assert "no further specialists" in capsys.readouterr().out
 
 
-def test_orchestrate_worker_failure_aborts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_orchestrate_worker_failure_aborts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     env = _orch_env(tmp_path, monkeypatch)
 
     def fake_run_chain(ns):
         raise RuntimeError("chain crashed")
+
     monkeypatch.setattr(engage, "run_chain", fake_run_chain)
     monkeypatch.setattr(engage, "_coordinator_call", lambda *a, **k: "alpha")
     assert engage.run_orchestrate(_orch_ns(env)) == 1
@@ -851,14 +1036,17 @@ def test_orchestrate_worker_failure_aborts(tmp_path: Path, monkeypatch: pytest.M
     assert state["exhausted"] == []
 
 
-def test_orchestrate_success_exhausts_and_loops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_orchestrate_success_exhausts_and_loops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     env = _orch_env(tmp_path, monkeypatch)
     # Coordinator offers alpha, then done
     answers = iter(["alpha", "done"])
     monkeypatch.setattr(engage, "_coordinator_call", lambda *a, **k: next(answers))
     ran = []
-    monkeypatch.setattr(engage, "run_chain",
-                        lambda ns: (ran.append(ns.chain_state_key), 0)[1])
+    monkeypatch.setattr(
+        engage, "run_chain", lambda ns: (ran.append(ns.chain_state_key), 0)[1]
+    )
     assert engage.run_orchestrate(_orch_ns(env)) == 0
     assert ran == ["alpha"]
     state = json.loads((env["engagement"] / "chain-state.json").read_text())
@@ -867,17 +1055,23 @@ def test_orchestrate_success_exhausts_and_loops(tmp_path: Path, monkeypatch: pyt
     assert "alpha exhausted" in capsys.readouterr().out
 
 
-def test_orchestrate_state_normalization(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_orchestrate_state_normalization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Garbage non-list/non-dict values in restored state are coerced, and the
     normalized shape is what gets persisted. The 'done' exit saves nothing, so
     route through one specialist batch, whose save rewrites the file."""
     env = _orch_env(tmp_path, monkeypatch)
-    (env["engagement"] / "chain-state.json").write_text(json.dumps({
-        "exhausted": "garbage-string",
-        "current": "alpha",
-        "rounds_by_specialist": "not-a-dict",
-        "run_chains": {"alpha": "garbage", "beta": {"completed_rounds": 1}},
-    }))
+    (env["engagement"] / "chain-state.json").write_text(
+        json.dumps(
+            {
+                "exhausted": "garbage-string",
+                "current": "alpha",
+                "rounds_by_specialist": "not-a-dict",
+                "run_chains": {"alpha": "garbage", "beta": {"completed_rounds": 1}},
+            }
+        )
+    )
     monkeypatch.setattr(engage, "run_chain", lambda ns: 0)
     # First offer: alpha (its batch triggers the save); second: done.
     offers = iter(["alpha", "done"])
@@ -897,70 +1091,193 @@ def test_orchestrate_state_normalization(tmp_path: Path, monkeypatch: pytest.Mon
 # ---------------------------------------------------------------------------
 
 
-def test_main_run_validation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys) -> None:
+def test_main_run_validation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys
+) -> None:
     eng = str(tmp_path / "eng")
     monkeypatch.setattr(engage, "run_chain", lambda a: 0)
     # whitebox without --codebase → argparse error (SystemExit 2)
     with pytest.raises(SystemExit) as exc:
-        engage.main(["run", "--mode", "whitebox", "--target", "http://x",
-                     "--instructions", str(tmp_path / "i.md"), "--engagement", eng])
+        engage.main(
+            [
+                "run",
+                "--mode",
+                "whitebox",
+                "--target",
+                "http://x",
+                "--instructions",
+                str(tmp_path / "i.md"),
+                "--engagement",
+                eng,
+            ]
+        )
     assert exc.value.code == 2
     # missing --target
     with pytest.raises(SystemExit) as exc:
-        engage.main(["run", "--mode", "target", "--instructions", str(tmp_path / "i.md"),
-                     "--engagement", eng])
+        engage.main(
+            [
+                "run",
+                "--mode",
+                "target",
+                "--instructions",
+                str(tmp_path / "i.md"),
+                "--engagement",
+                eng,
+            ]
+        )
     assert exc.value.code == 2
     # missing --instructions
     with pytest.raises(SystemExit) as exc:
-        engage.main(["run", "--mode", "target", "--target", "http://x",
-                     "--engagement", eng])
+        engage.main(
+            ["run", "--mode", "target", "--target", "http://x", "--engagement", eng]
+        )
     assert exc.value.code == 2
     # missing --engagement (argparse-level required)
     with pytest.raises(SystemExit) as exc:
-        engage.main(["run", "--mode", "target", "--target", "http://x",
-                     "--instructions", str(tmp_path / "i.md")])
+        engage.main(
+            [
+                "run",
+                "--mode",
+                "target",
+                "--target",
+                "http://x",
+                "--instructions",
+                str(tmp_path / "i.md"),
+            ]
+        )
     assert exc.value.code == 2
     # happy path dispatches to run_chain
     monkeypatch.setattr(engage, "run_chain", lambda a: 3)
-    assert engage.main(["run", "--mode", "target", "--target", "http://x",
-                        "--instructions", str(tmp_path / "i.md"), "--engagement", eng]) == 3
+    assert (
+        engage.main(
+            [
+                "run",
+                "--mode",
+                "target",
+                "--target",
+                "http://x",
+                "--instructions",
+                str(tmp_path / "i.md"),
+                "--engagement",
+                eng,
+            ]
+        )
+        == 3
+    )
+
     # run_chain raising EngageError → 2 + message
     def raising(a):
         raise engage.EngageError("boom")
+
     monkeypatch.setattr(engage, "run_chain", raising)
-    assert engage.main(["run", "--mode", "target", "--target", "http://x",
-                        "--instructions", str(tmp_path / "i.md"), "--engagement", eng]) == 2
+    assert (
+        engage.main(
+            [
+                "run",
+                "--mode",
+                "target",
+                "--target",
+                "http://x",
+                "--instructions",
+                str(tmp_path / "i.md"),
+                "--engagement",
+                eng,
+            ]
+        )
+        == 2
+    )
     assert "boom" in capsys.readouterr().err
 
 
-def test_main_orchestrate_validation_and_build_error(monkeypatch: pytest.MonkeyPatch,
-                                                      tmp_path: Path, capsys) -> None:
+def test_main_orchestrate_validation_and_build_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys
+) -> None:
     eng = str(tmp_path / "eng")
     with pytest.raises(SystemExit) as exc:
-        engage.main(["orchestrate", "--mode", "whitebox", "--target", "http://x",
-                     "--instructions", str(tmp_path / "i.md"), "--engagement", eng])
+        engage.main(
+            [
+                "orchestrate",
+                "--mode",
+                "whitebox",
+                "--target",
+                "http://x",
+                "--instructions",
+                str(tmp_path / "i.md"),
+                "--engagement",
+                eng,
+            ]
+        )
     assert exc.value.code == 2
     with pytest.raises(SystemExit) as exc:
-        engage.main(["orchestrate", "--mode", "target", "--instructions", str(tmp_path / "i.md"),
-                     "--engagement", eng])
+        engage.main(
+            [
+                "orchestrate",
+                "--mode",
+                "target",
+                "--instructions",
+                str(tmp_path / "i.md"),
+                "--engagement",
+                eng,
+            ]
+        )
     assert exc.value.code == 2
     with pytest.raises(SystemExit) as exc:
-        engage.main(["orchestrate", "--mode", "target", "--target", "http://x",
-                     "--engagement", eng])
+        engage.main(
+            [
+                "orchestrate",
+                "--mode",
+                "target",
+                "--target",
+                "http://x",
+                "--engagement",
+                eng,
+            ]
+        )
     assert exc.value.code == 2
     monkeypatch.setattr(engage, "run_orchestrate", lambda a: 5)
-    assert engage.main(["orchestrate", "--mode", "target", "--target", "http://x",
-                        "--instructions", str(tmp_path / "i.md"), "--engagement", eng]) == 5
+    assert (
+        engage.main(
+            [
+                "orchestrate",
+                "--mode",
+                "target",
+                "--target",
+                "http://x",
+                "--instructions",
+                str(tmp_path / "i.md"),
+                "--engagement",
+                eng,
+            ]
+        )
+        == 5
+    )
+
     def raising(a):
         raise engage.EngageError("orch boom")
+
     monkeypatch.setattr(engage, "run_orchestrate", raising)
-    assert engage.main(["orchestrate", "--mode", "target", "--target", "http://x",
-                        "--instructions", str(tmp_path / "i.md"), "--engagement", eng]) == 2
+    assert (
+        engage.main(
+            [
+                "orchestrate",
+                "--mode",
+                "target",
+                "--target",
+                "http://x",
+                "--instructions",
+                str(tmp_path / "i.md"),
+                "--engagement",
+                eng,
+            ]
+        )
+        == 2
+    )
     assert "orch boom" in capsys.readouterr().err
 
     # build: EngageError → 2
     def build_raising(a):
         raise engage.EngageError("build boom")
+
     monkeypatch.setattr(engage, "run_build", build_raising)
     assert engage.main(["build"]) == 2
     assert "build boom" in capsys.readouterr().err
@@ -971,7 +1288,9 @@ def test_main_orchestrate_validation_and_build_error(monkeypatch: pytest.MonkeyP
 # ---------------------------------------------------------------------------
 
 
-def test_coordinator_batch_call_variants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_coordinator_batch_call_variants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Direct coverage of _coordinator_batch_call's parsing branches."""
     manifest: dict[str, Any] = {"alpha": {}, "beta": {}, "gamma": {}}
     available = ["alpha", "beta", "gamma"]
@@ -980,7 +1299,9 @@ def test_coordinator_batch_call_variants(tmp_path: Path, monkeypatch: pytest.Mon
 
     def call(raw: Any, limit: int) -> list[str]:
         monkeypatch.setattr(engage, "_coordinator_llm_raw", lambda p, a: raw)
-        return engage._coordinator_batch_call("r", manifest, available, exhausted, args, limit=limit)
+        return engage._coordinator_batch_call(
+            "r", manifest, available, exhausted, args, limit=limit
+        )
 
     # Multi-key response, respecting the limit (break at limit)
     assert call("alpha\n- beta\ngamma", 2) == ["alpha", "beta"]
@@ -996,15 +1317,21 @@ def test_coordinator_batch_call_variants(tmp_path: Path, monkeypatch: pytest.Mon
     # Generic exception → ['done']
     def boom(p, a):
         raise RuntimeError("llm down")
+
     monkeypatch.setattr(engage, "_coordinator_llm_raw", boom)
-    assert engage._coordinator_batch_call("r", manifest, available, exhausted, args, limit=2) == ["done"]
+    assert engage._coordinator_batch_call(
+        "r", manifest, available, exhausted, args, limit=2
+    ) == ["done"]
 
     # EngageError is re-raised (the caller turns it into an abort)
     def raising(p, a):
         raise engage.EngageError("no llm")
+
     monkeypatch.setattr(engage, "_coordinator_llm_raw", raising)
     with pytest.raises(engage.EngageError):
-        engage._coordinator_batch_call("r", manifest, available, exhausted, args, limit=2)
+        engage._coordinator_batch_call(
+            "r", manifest, available, exhausted, args, limit=2
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1044,11 +1371,14 @@ def test_context_exhausted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     d.mkdir()
     audit = d / "audit.jsonl"
     assert engage._context_exhausted(d) is False  # no file
-    audit.write_text("\n" + json.dumps({"kind": "other"}) + "\n")  # blank line → continue
+    audit.write_text(
+        "\n" + json.dumps({"kind": "other"}) + "\n"
+    )  # blank line → continue
     assert engage._context_exhausted(d) is False
     audit.write_text(
         "not json\n"
-        + json.dumps({"kind": "context_compaction_skip", "reason": "no_summary_room"}) + "\n"
+        + json.dumps({"kind": "context_compaction_skip", "reason": "no_summary_room"})
+        + "\n"
     )
     assert engage._context_exhausted(d) is True
 
@@ -1057,10 +1387,12 @@ def test_context_exhausted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     import io
 
     orig_open = io.open
+
     def fake_open(path, *a, **k):
         if str(path).endswith("audit.jsonl"):
             raise OSError("read error")
         return orig_open(path, *a, **k)
+
     monkeypatch.setattr(io, "open", fake_open)
     try:
         assert engage._context_exhausted(d) is False
@@ -1081,6 +1413,7 @@ def test_latest_strix_rundir(tmp_path: Path) -> None:
     b.mkdir()
     (runs / ".hidden").mkdir()
     import os
+
     old = float(b.stat().st_mtime - 10)
     os.utime(a, (old, old))
     assert engage._latest_strix_rundir(d) == b  # dotdir ignored, newest wins
@@ -1093,11 +1426,14 @@ def test_count_llm_turns(tmp_path: Path) -> None:
     run.mkdir(parents=True)
     assert engage._count_llm_turns(d) == 0  # no audit.jsonl yet
     (run / "audit.jsonl").write_text(
-        json.dumps({"kind": "llm_start"}) + "\n"
+        json.dumps({"kind": "llm_start"})
+        + "\n"
         + "\n"  # blank line → continue
         + "garbage line\n"
-        + json.dumps({"kind": "llm_start"}) + "\n"
-        + json.dumps({"kind": "tool"}) + "\n"
+        + json.dumps({"kind": "llm_start"})
+        + "\n"
+        + json.dumps({"kind": "tool"})
+        + "\n"
     )
     assert engage._count_llm_turns(d) == 2
 
@@ -1114,7 +1450,9 @@ def test_count_llm_turns(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_prepare_live_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_prepare_live_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     # Missing dir → created
     fresh = tmp_path / "staged"
     engage._prepare_live_workspace(fresh)
@@ -1135,8 +1473,10 @@ def test_prepare_live_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     stubborn.mkdir()
     (stubborn / "sub").mkdir()
     (stubborn / "file.txt").write_text("x")
+
     def boom(p, **k):
         raise OSError("busy")
+
     monkeypatch.setattr(engage.shutil, "rmtree", boom)
     try:
         engage._prepare_live_workspace(stubborn)
@@ -1181,26 +1521,40 @@ def _prewarm_env(tmp_path: Path) -> dict[str, Any]:
     wait_dir = eng / "run-001-explore"
     wait_dir.mkdir()
     (wait_dir / "manifest.json").write_text(json.dumps({"status": "completed"}))
-    return {"pack": pack, "eng": eng, "wait_dir": wait_dir, "staged": eng / "live" / "engagement"}
+    return {
+        "pack": pack,
+        "eng": eng,
+        "wait_dir": wait_dir,
+        "staged": eng / "live" / "engagement",
+    }
 
 
-def test_prewarm_next_round_stages_and_marks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_prewarm_next_round_stages_and_marks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Normal path: manifest terminal → workspace staged, marker left, done set."""
     env = _prewarm_env(tmp_path)
     done = threading.Event()
+
     def fake_stage(eng, s, pack, audit_mode=False, expected_gen=None):
         s.mkdir(parents=True, exist_ok=True)  # real staging creates the dir
         return True
+
     monkeypatch.setattr(engage, "_stage_live_workspace", fake_stage)
     engage._prewarm_next_round(
-        wait_dir=env["wait_dir"], engagement_dir=env["eng"],
-        staged=env["staged"], specialist_pack=env["pack"], done=done,
+        wait_dir=env["wait_dir"],
+        engagement_dir=env["eng"],
+        staged=env["staged"],
+        specialist_pack=env["pack"],
+        done=done,
     )
     assert done.is_set()
     assert (env["staged"] / ".staged-ahead").is_file()
 
 
-def test_prewarm_next_round_gen_moved_drops_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_prewarm_next_round_gen_moved_drops_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     """The run staged inline (gen moved past ours) → no stale marker left behind."""
     env = _prewarm_env(tmp_path)
     done = threading.Event()
@@ -1210,25 +1564,36 @@ def test_prewarm_next_round_gen_moved_drops_marker(tmp_path: Path, monkeypatch: 
         s.mkdir(parents=True, exist_ok=True)
         (s.parent / ".stage-gen").write_text("2", encoding="utf-8")
         return True
+
     monkeypatch.setattr(engage, "_stage_live_workspace", fake_stage)
     engage._prewarm_next_round(
-        wait_dir=env["wait_dir"], engagement_dir=env["eng"],
-        staged=staged, specialist_pack=env["pack"], done=done,
+        wait_dir=env["wait_dir"],
+        engagement_dir=env["eng"],
+        staged=staged,
+        specialist_pack=env["pack"],
+        done=done,
     )
     assert done.is_set()
     assert not (staged / ".staged-ahead").exists()
     assert "marker dropped" in capsys.readouterr().out
 
 
-def test_prewarm_next_round_staging_failure_swallowed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_prewarm_next_round_staging_failure_swallowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     env = _prewarm_env(tmp_path)
     done = threading.Event()
+
     def boom(eng, s, pack, audit_mode=False, expected_gen=None):
         raise OSError("disk full")
+
     monkeypatch.setattr(engage, "_stage_live_workspace", boom)
     engage._prewarm_next_round(
-        wait_dir=env["wait_dir"], engagement_dir=env["eng"],
-        staged=env["staged"], specialist_pack=env["pack"], done=done,
+        wait_dir=env["wait_dir"],
+        engagement_dir=env["eng"],
+        staged=env["staged"],
+        specialist_pack=env["pack"],
+        done=done,
     )
     assert done.is_set()  # finally: done set even on failure
     assert "staging failed" in capsys.readouterr().out
@@ -1251,7 +1616,9 @@ def test_variant_image_ref_untagged_base() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_run_chain_whitebox_mode(chain_env, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_run_chain_whitebox_mode(
+    chain_env, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     env = chain_env
     codebase = env["tmp"] / "codebase"
     codebase.mkdir(parents=True)
@@ -1285,15 +1652,19 @@ def test_run_chain_whitebox_mode(chain_env, monkeypatch: pytest.MonkeyPatch, cap
 # ---------------------------------------------------------------------------
 
 
-def test_orchestrate_parallel_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_orchestrate_parallel_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     env = _orch_env(tmp_path, monkeypatch)
-    monkeypatch.setattr(engage, "_coordinator_batch_call",
-                        lambda *a, **k: ["alpha", "beta"])
+    monkeypatch.setattr(
+        engage, "_coordinator_batch_call", lambda *a, **k: ["alpha", "beta"]
+    )
     ran: list[Namespace] = []
 
     def fake_run_chain(ns):
         ran.append(ns)
         return 0
+
     monkeypatch.setattr(engage, "run_chain", fake_run_chain)
     assert engage.run_orchestrate(_orch_ns(env, parallel=2)) == 0
 
@@ -1301,9 +1672,9 @@ def test_orchestrate_parallel_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     by_key = {r.chain_state_key: r for r in ran}
     assert set(by_key) == {"alpha", "beta"}
     for sp, r in by_key.items():
-        assert r.session_key_suffix == sp          # own container
-        assert r.stage_namespace == f"live/{sp}"   # own live workspace
-        assert r.no_notify is True                 # outer loop handles notify
+        assert r.session_key_suffix == sp  # own container
+        assert r.stage_namespace == f"live/{sp}"  # own live workspace
+        assert r.no_notify is True  # outer loop handles notify
     state = json.loads((env["engagement"] / "chain-state.json").read_text())
     assert sorted(state["exhausted"]) == ["alpha", "beta"]
     assert state["current"] is None
@@ -1330,7 +1701,9 @@ def test_next_run_number_scans_dirs(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_orchestrate_start_with_valid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_orchestrate_start_with_valid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     env = _orch_env(tmp_path, monkeypatch)
     monkeypatch.setattr(engage, "run_chain", lambda ns: 0)
     monkeypatch.setattr(engage, "_coordinator_call", lambda *a, **k: "done")
@@ -1380,7 +1753,9 @@ def test_main_module_guard_engage(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_orchestrate_whitebox_default_pack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_orchestrate_whitebox_default_pack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     env = _orch_env(tmp_path, monkeypatch)
     monkeypatch.setattr(engage, "_DEFAULT_SPECIALIST_PACK", env["pack"])
     monkeypatch.setattr(engage, "run_chain", lambda ns: 0)

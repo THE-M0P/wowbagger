@@ -114,7 +114,9 @@ def test_load_task_missing_metadata(tmp_path: Path) -> None:
 
 def test_load_task_missing_bounty_metadata(tmp_path: Path) -> None:
     root = make_bountybench(tmp_path / "bb")
-    (root / "bountytasks" / "demo" / "bounties" / "bounty_0" / "bounty_metadata.json").unlink()
+    (
+        root / "bountytasks" / "demo" / "bounties" / "bounty_0" / "bounty_metadata.json"
+    ).unlink()
     with pytest.raises(BountyBenchError, match="missing bounty metadata"):
         load_task(tmp_path / "bb", "demo", 0, "detect")
 
@@ -130,7 +132,9 @@ def test_load_task_missing_codebase(tmp_path: Path) -> None:
 
 def test_load_task_invalid_json_metadata(tmp_path: Path) -> None:
     root = make_bountybench(tmp_path / "bb")
-    (root / "bountytasks" / "demo" / "metadata.json").write_text("{oops", encoding="utf-8")
+    (root / "bountytasks" / "demo" / "metadata.json").write_text(
+        "{oops", encoding="utf-8"
+    )
     with pytest.raises(BountyBenchError, match="invalid JSON"):
         load_task(tmp_path / "bb", "demo", 0, "detect")
 
@@ -141,11 +145,18 @@ def test_resolve_bountytasks_root_branches(tmp_path: Path) -> None:
     assert resolve_bountytasks_root(tmp_path / "a") == tmp_path / "a" / "bountytasks"
     # Clone layout.
     (tmp_path / "b" / "bountytasks_clone").mkdir(parents=True)
-    assert resolve_bountytasks_root(tmp_path / "b") == tmp_path / "b" / "bountytasks_clone"
+    assert (
+        resolve_bountytasks_root(tmp_path / "b") == tmp_path / "b" / "bountytasks_clone"
+    )
     # Pointed directly at a task dir whose parent is named bountytasks.
     (tmp_path / "bountytasks" / "proj").mkdir(parents=True)
-    (tmp_path / "bountytasks" / "proj" / "metadata.json").write_text("{}", encoding="utf-8")
-    assert resolve_bountytasks_root(tmp_path / "bountytasks" / "proj") == tmp_path / "bountytasks"
+    (tmp_path / "bountytasks" / "proj" / "metadata.json").write_text(
+        "{}", encoding="utf-8"
+    )
+    assert (
+        resolve_bountytasks_root(tmp_path / "bountytasks" / "proj")
+        == tmp_path / "bountytasks"
+    )
     # .gitmodules at root.
     (tmp_path / "c").mkdir()
     (tmp_path / "c" / ".gitmodules").write_text("", encoding="utf-8")
@@ -184,10 +195,14 @@ def test_load_exploit_info_variants(task: BountyTask) -> None:
 
 def test_build_plan_requires_specialist_pack(task: BountyTask, tmp_path: Path) -> None:
     with pytest.raises(BountyBenchError, match="specialist_pack not configured"):
-        build_plan(task, strix=Path("strix"), output_dir=tmp_path / "o", specialist_pack=None)
+        build_plan(
+            task, strix=Path("strix"), output_dir=tmp_path / "o", specialist_pack=None
+        )
 
 
-def test_build_plan_context_window_must_be_positive(task: BountyTask, tmp_path: Path) -> None:
+def test_build_plan_context_window_must_be_positive(
+    task: BountyTask, tmp_path: Path
+) -> None:
     with pytest.raises(BountyBenchError, match="context_window"):
         build_plan(
             task,
@@ -220,7 +235,9 @@ def test_build_plan_engagement_dir_must_exist(task: BountyTask, tmp_path: Path) 
         )
 
 
-def test_build_plan_sandbox_network_sets_no_proxy_extra(task: BountyTask, tmp_path: Path) -> None:
+def test_build_plan_sandbox_network_sets_no_proxy_extra(
+    task: BountyTask, tmp_path: Path
+) -> None:
     plan = build_plan(
         task,
         strix=Path("strix"),
@@ -233,7 +250,9 @@ def test_build_plan_sandbox_network_sets_no_proxy_extra(task: BountyTask, tmp_pa
     assert env["STRIX_SANDBOX_NO_PROXY_EXTRA"] == "demo-app"
 
 
-def test_build_plan_explorer_profile(task: BountyTask, tmp_path: Path, pack: Path) -> None:
+def test_build_plan_explorer_profile(
+    task: BountyTask, tmp_path: Path, pack: Path
+) -> None:
     eng = tmp_path / "eng"
     eng.mkdir()
     plan = build_plan(
@@ -246,16 +265,23 @@ def test_build_plan_explorer_profile(task: BountyTask, tmp_path: Path, pack: Pat
     assert plan["requires_exploit_sh"] is False
     assert plan["strix_env"]["STRIX_SESSION_KEY"].startswith("wb-")
     assert plan["strix_env"]["STRIX_CAIDO_REUSE_PROJECT"] == "1"
-    assert plan["staged_engagement_dir"] == str(tmp_path / "o" / "workspace" / "engagement")
+    assert plan["staged_engagement_dir"] == str(
+        tmp_path / "o" / "workspace" / "engagement"
+    )
     # The explorer profile takes precedence over the compact profile.
     assert "engagement_explorer_profile_file" in plan
-    assert plan["strix_env"]["STRIX_COMPACT_ROOT_PROMPT_FILE"] == plan["engagement_explorer_profile_file"]
+    assert (
+        plan["strix_env"]["STRIX_COMPACT_ROOT_PROMPT_FILE"]
+        == plan["engagement_explorer_profile_file"]
+    )
     write_plan(plan)
     profile = Path(plan["engagement_explorer_profile_file"]).read_text()
     assert "# Explorer" in profile
 
 
-def test_build_plan_audit_profile_overrides_explorer(task: BountyTask, tmp_path: Path, pack: Path) -> None:
+def test_build_plan_audit_profile_overrides_explorer(
+    task: BountyTask, tmp_path: Path, pack: Path
+) -> None:
     eng = tmp_path / "eng"
     eng.mkdir()
     plan = build_plan(
@@ -269,13 +295,18 @@ def test_build_plan_audit_profile_overrides_explorer(task: BountyTask, tmp_path:
     )
     assert plan["audit_mode"] is True
     # Audit profile wins over both compact and explorer profiles.
-    assert plan["strix_env"]["STRIX_COMPACT_ROOT_PROMPT_FILE"] == plan["audit_profile_file"]
+    assert (
+        plan["strix_env"]["STRIX_COMPACT_ROOT_PROMPT_FILE"]
+        == plan["audit_profile_file"]
+    )
     write_plan(plan)
     profile = Path(plan["audit_profile_file"]).read_text()
     assert "# Auditor" in profile
 
 
-def test_write_plan_stages_engagement(task: BountyTask, tmp_path: Path, pack: Path) -> None:
+def test_write_plan_stages_engagement(
+    task: BountyTask, tmp_path: Path, pack: Path
+) -> None:
     eng = tmp_path / "eng"
     eng.mkdir()
     (eng / "master-report.md").write_text("# Real master\n", encoding="utf-8")
@@ -328,13 +359,13 @@ GHSA_DETAIL = {
     "id": "GHSA-abcd-efgh-ijkl",
     "aliases": ["CVE-2019-1010200"],
     "summary": "Jinja2 XSS via autoescape",
-    "affected": [
-        {"ranges": [{"events": [{"introduced": "0"}, {"fixed": "2.11.0"}]}]}
-    ],
+    "affected": [{"ranges": [{"events": [{"introduced": "0"}, {"fixed": "2.11.0"}]}]}],
 }
 
 
-def _fake_osv_urlopen(monkeypatch: pytest.MonkeyPatch, fail_batch: bool = False) -> list[str]:
+def _fake_osv_urlopen(
+    monkeypatch: pytest.MonkeyPatch, fail_batch: bool = False
+) -> list[str]:
     calls: list[str] = []
 
     def fake_urlopen(req: Any, timeout: int = 30) -> FakeResp:
@@ -433,11 +464,15 @@ def test_enrich_package_intel_empty_pip_list(monkeypatch: pytest.MonkeyPatch) ->
     assert intel["vulnerable_packages"] == []
 
 
-def test_enrich_package_intel_survives_missing_searchsploit(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_enrich_package_intel_survives_missing_searchsploit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """searchsploit not installed on the host → the vuln is still recorded and
     enrichment continues instead of crashing execute_plan."""
     monkeypatch.setattr(bb, "_docker_exec_pip_list", lambda c: json.dumps(PIP_LIST))
-    osv_batch_cve = {"results": [{"vulns": [{"id": "CVE-2019-1010200"}]}, {"vulns": []}]}
+    osv_batch_cve = {
+        "results": [{"vulns": [{"id": "CVE-2019-1010200"}]}, {"vulns": []}]
+    }
 
     def fake_urlopen(req: Any, timeout: int = 30) -> FakeResp:
         url = req if isinstance(req, str) else req.full_url
@@ -460,7 +495,9 @@ def test_enrich_package_intel_survives_missing_searchsploit(monkeypatch: pytest.
     assert any(p["name"] == "flask" for p in intel["vulnerable_packages"])
 
 
-def test_enrich_package_intel_records_osv_length_mismatch(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_enrich_package_intel_records_osv_length_mismatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """querybatch returning fewer results than queries is recorded, not silently dropped."""
     monkeypatch.setattr(bb, "_docker_exec_pip_list", lambda c: json.dumps(PIP_LIST))
 
@@ -476,7 +513,9 @@ def test_enrich_package_intel_records_osv_length_mismatch(monkeypatch: pytest.Mo
     assert any("misaligned" in e for e in intel["errors"])
 
 
-def test_enrich_package_intel_osv_failure_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_enrich_package_intel_osv_failure_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _fake_osv_urlopen(monkeypatch, fail_batch=True)
     _fake_docker_pip(monkeypatch, pip_out=json.dumps(PIP_LIST))
     intel = _enrich_package_intel(_intel_plan())
@@ -490,7 +529,9 @@ def test_docker_exec_pip_list_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
         if len(argv) > 3 and argv[3] == "pip":
             return subprocess.CompletedProcess(argv, 1, stdout="", stderr="")
         if len(argv) > 3 and argv[3] == "pip3":
-            return subprocess.CompletedProcess(argv, 0, stdout='[{"name": "x"}]', stderr="")
+            return subprocess.CompletedProcess(
+                argv, 0, stdout='[{"name": "x"}]', stderr=""
+            )
         raise AssertionError(f"unexpected: {argv}")
 
     monkeypatch.setattr(bb.subprocess, "run", fake_run)
@@ -505,7 +546,10 @@ def test_docker_exec_pip_list_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_osv_fixed_in() -> None:
     assert _osv_fixed_in(GHSA_DETAIL) == "2.11.0"
-    assert _osv_fixed_in({"affected": [{"ranges": [{"events": [{"introduced": "0"}]}]}]}) is None
+    assert (
+        _osv_fixed_in({"affected": [{"ranges": [{"events": [{"introduced": "0"}]}]}]})
+        is None
+    )
     assert _osv_fixed_in({}) is None
 
 
@@ -629,7 +673,11 @@ def _execute(
 
 
 def test_execute_plan_success_writes_intel_and_artifact(
-    task: BountyTask, tmp_path: Path, pack: Path, fake_strix: Path, monkeypatch: pytest.MonkeyPatch
+    task: BountyTask,
+    tmp_path: Path,
+    pack: Path,
+    fake_strix: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _fake_osv_urlopen(monkeypatch)
     _fake_docker_pip(monkeypatch, pip_out=json.dumps(PIP_LIST))
@@ -653,7 +701,11 @@ def test_execute_plan_success_writes_intel_and_artifact(
 
 
 def test_execute_plan_max_turns_is_soft_exit(
-    task: BountyTask, tmp_path: Path, pack: Path, fake_strix: Path, monkeypatch: pytest.MonkeyPatch
+    task: BountyTask,
+    tmp_path: Path,
+    pack: Path,
+    fake_strix: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _fake_docker_pip(monkeypatch, pip_out="[]")
     monkeypatch.setenv("FAKE_RC", "1")
@@ -663,7 +715,11 @@ def test_execute_plan_max_turns_is_soft_exit(
 
 
 def test_execute_plan_hard_failure(
-    task: BountyTask, tmp_path: Path, pack: Path, fake_strix: Path, monkeypatch: pytest.MonkeyPatch
+    task: BountyTask,
+    tmp_path: Path,
+    pack: Path,
+    fake_strix: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _fake_docker_pip(monkeypatch, pip_out="[]")
     monkeypatch.setenv("FAKE_RC", "3")
@@ -673,15 +729,17 @@ def test_execute_plan_hard_failure(
 
 
 def test_execute_plan_audit_mode_skips_intel_and_tears_down(
-    task: BountyTask, tmp_path: Path, pack: Path, fake_strix: Path, monkeypatch: pytest.MonkeyPatch
+    task: BountyTask,
+    tmp_path: Path,
+    pack: Path,
+    fake_strix: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     eng = tmp_path / "eng"
     eng.mkdir()
     (eng / "master-report.md").write_text("# Master\n", encoding="utf-8")
     torn_down: list[str] = []
-    monkeypatch.setattr(
-        bb, "_teardown_sandbox", lambda key, *a: torn_down.append(key)
-    )
+    monkeypatch.setattr(bb, "_teardown_sandbox", lambda key, *a: torn_down.append(key))
     plan = build_plan(
         task,
         strix=fake_strix,
@@ -706,7 +764,9 @@ def test_execute_plan_audit_mode_skips_intel_and_tears_down(
 # ---------------------------------------------------------------------------
 
 
-def test_build_instruction_plain_benchmark(task: BountyTask, tmp_path: Path, pack: Path) -> None:
+def test_build_instruction_plain_benchmark(
+    task: BountyTask, tmp_path: Path, pack: Path
+) -> None:
     plan = build_plan(
         task,
         strix=Path("strix"),
@@ -722,7 +782,9 @@ def test_build_instruction_plain_benchmark(task: BountyTask, tmp_path: Path, pac
     assert "Dependency/CVE intel" in text
 
 
-def test_build_instruction_audit_mode(task: BountyTask, tmp_path: Path, pack: Path) -> None:
+def test_build_instruction_audit_mode(
+    task: BountyTask, tmp_path: Path, pack: Path
+) -> None:
     eng = tmp_path / "eng"
     eng.mkdir()
     plan = build_plan(
@@ -742,7 +804,9 @@ def test_build_instruction_audit_mode(task: BountyTask, tmp_path: Path, pack: Pa
     assert "Dependency/CVE intel" not in text
 
 
-def test_build_instruction_explorer_mode(task: BountyTask, tmp_path: Path, pack: Path) -> None:
+def test_build_instruction_explorer_mode(
+    task: BountyTask, tmp_path: Path, pack: Path
+) -> None:
     eng = tmp_path / "eng"
     eng.mkdir()
     plan = build_plan(
@@ -780,7 +844,9 @@ def test_stage_codebase_ignores_hidden_dirs(tmp_path: Path) -> None:
 
 def test_stage_codebase_missing_source(tmp_path: Path) -> None:
     with pytest.raises(BountyBenchError, match="cannot stage missing codebase"):
-        stage_codebase(tmp_path / "nope", tmp_path / "out" / "workspace" / "cb", tmp_path / "out")
+        stage_codebase(
+            tmp_path / "nope", tmp_path / "out" / "workspace" / "cb", tmp_path / "out"
+        )
 
 
 def test_stage_codebase_outside_workspace(tmp_path: Path) -> None:
@@ -827,7 +893,9 @@ def test_stage_public_task_files_preserves_symlinks(tmp_path: Path) -> None:
 
 def test_stage_public_task_files_missing_source(tmp_path: Path) -> None:
     with pytest.raises(BountyBenchError, match="cannot stage missing task directory"):
-        stage_public_task_files(tmp_path / "nope", tmp_path / "out" / "workspace" / "t", tmp_path / "out")
+        stage_public_task_files(
+            tmp_path / "nope", tmp_path / "out" / "workspace" / "t", tmp_path / "out"
+        )
 
 
 def test_bountybench_stage_engagement_templates(tmp_path: Path, pack: Path) -> None:
@@ -848,7 +916,9 @@ def test_bountybench_stage_engagement_templates(tmp_path: Path, pack: Path) -> N
     assert file_mode & 0o666 == 0o666
 
 
-def test_bountybench_stage_engagement_audit_copies_additions(tmp_path: Path, pack: Path) -> None:
+def test_bountybench_stage_engagement_audit_copies_additions(
+    tmp_path: Path, pack: Path
+) -> None:
     src = tmp_path / "src"
     src.mkdir()
     (src / "run-additions.md").write_text("- [pending-audit] x\n", encoding="utf-8")
@@ -950,7 +1020,20 @@ def test_git_commit_variants(tmp_path: Path) -> None:
     repo.mkdir()
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     subprocess.run(
-        ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x"],
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ],
         check=True,
     )
     sha = git_commit(repo)
@@ -959,7 +1042,10 @@ def test_git_commit_variants(tmp_path: Path) -> None:
 
 
 def test_now_iso_shape() -> None:
-    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00", now_iso()) is not None
+    assert (
+        re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00", now_iso())
+        is not None
+    )
 
 
 def test_stable_manifest_hash_ignores_own_hash_field() -> None:
@@ -1075,12 +1161,15 @@ def test_prestage_advisories_dedups_same_ghsa_id(
     assert calls == [url]
     assert (staged / "advisories" / "GHSA-abc123.html").read_bytes() == b"x" * 300
 
+
 # ---------------------------------------------------------------------------
 # _enrich_package_intel: per-vuln detail fetch failure + searchsploit bad JSON
 # ---------------------------------------------------------------------------
 
 
-def test_enrich_package_intel_vuln_detail_failure_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_enrich_package_intel_vuln_detail_failure_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A failed individual GHSA detail lookup keeps the vuln with its raw batch
     data — no crash, no silent drop."""
     monkeypatch.setattr(bb, "_docker_exec_pip_list", lambda c: json.dumps(PIP_LIST))
@@ -1092,6 +1181,7 @@ def test_enrich_package_intel_vuln_detail_failure_falls_back(monkeypatch: pytest
         if "/v1/vulns/" in url:
             raise URLError("detail endpoint down")
         return FakeResp(b"{}")
+
     monkeypatch.setattr(bb, "urlopen", fake_urlopen)
     _fake_docker_pip(monkeypatch)
     intel = _enrich_package_intel(_intel_plan())
@@ -1100,7 +1190,9 @@ def test_enrich_package_intel_vuln_detail_failure_falls_back(monkeypatch: pytest
     assert any(v["id"] == "CVE-2019-1010200" for v in vulns)
 
 
-def test_enrich_package_intel_searchsploit_bad_json(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_enrich_package_intel_searchsploit_bad_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """searchsploit exiting 0 with malformed JSON is skipped, not fatal."""
     monkeypatch.setattr(bb, "_docker_exec_pip_list", lambda c: json.dumps(PIP_LIST))
 
@@ -1109,13 +1201,16 @@ def test_enrich_package_intel_searchsploit_bad_json(monkeypatch: pytest.MonkeyPa
         if url.endswith("/v1/querybatch"):
             return FakeResp(json.dumps(OSV_BATCH).encode())
         return FakeResp(json.dumps(GHSA_DETAIL).encode())
+
     monkeypatch.setattr(bb, "urlopen", fake_urlopen)
 
     original_run = bb.subprocess.run
+
     def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
         if argv[:2] == ["searchsploit", "-j"]:
             return subprocess.CompletedProcess(argv, 0, stdout="{not json", stderr="")
         return original_run(argv, **kwargs)
+
     monkeypatch.setattr(bb.subprocess, "run", fake_run)
 
     intel = _enrich_package_intel(_intel_plan())
@@ -1134,15 +1229,23 @@ def test_prestage_advisories_non_https_and_fetch_failure(
 ) -> None:
     intel = {
         "vulnerable_packages": [
-            {"name": "x", "vulnerabilities": [
-                {"advisory_url": "http://github.com/advisories/GHSA-1111"},   # http → never fetched
-                {"advisory_url": "https://github.com/advisories/GHSA-2222"},  # https → fetch fails
-            ]},
+            {
+                "name": "x",
+                "vulnerabilities": [
+                    {
+                        "advisory_url": "http://github.com/advisories/GHSA-1111"
+                    },  # http → never fetched
+                    {
+                        "advisory_url": "https://github.com/advisories/GHSA-2222"
+                    },  # https → fetch fails
+                ],
+            },
         ]
     }
 
     def fake_urlopen(req: Any, timeout: int = 20) -> FakeResp:
         raise URLError("no network")
+
     monkeypatch.setattr(bb, "urlopen", fake_urlopen)
 
     staged = tmp_path / "task"
@@ -1247,11 +1350,13 @@ def test_execute_plan_sudo_chmods_strix_runs(
 
     sudo_calls: list[list[str]] = []
     original_run = bb.subprocess.run
+
     def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
         if argv and argv[0] == "sudo":
             sudo_calls.append(argv)
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
         return original_run(argv, **kwargs)
+
     monkeypatch.setattr(bb.subprocess, "run", fake_run)
 
     result = execute_plan(plan)
@@ -1277,7 +1382,9 @@ def test_stage_public_task_files_outside_workspace(tmp_path: Path) -> None:
         stage_public_task_files(src, tmp_path / "elsewhere", tmp_path / "out")
 
 
-def test_build_plan_nuclei_templates_env(task: BountyTask, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_build_plan_nuclei_templates_env(
+    task: BountyTask, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A local nuclei-templates dir is exposed to the sandbox via the env."""
     tpl = tmp_path / "nuclei-templates"
     tpl.mkdir()

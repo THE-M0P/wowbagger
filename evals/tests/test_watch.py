@@ -68,7 +68,7 @@ def test_clean_tool_output() -> None:
 
 def test_clean_exec_input() -> None:
     # Leading shell function definitions are stripped, the command remains.
-    inp = 'my_func() { echo hi; }\ncurl http://x'
+    inp = "my_func() { echo hi; }\ncurl http://x"
     assert watch._clean_exec_input(inp) == "curl http://x"
     # Nothing to strip → unchanged.
     assert watch._clean_exec_input("plain command") == "plain command"
@@ -78,7 +78,10 @@ def test_clean_exec_input() -> None:
 
 def test_append_output_styling_and_cap() -> None:
     text = Text()
-    watch._append_output(text, "PASS first\nFAIL second\nnoise\n" + "\n".join(f"line{i}" for i in range(10)))
+    watch._append_output(
+        text,
+        "PASS first\nFAIL second\nnoise\n" + "\n".join(f"line{i}" for i in range(10)),
+    )
     plain = text.plain
     assert "PASS" in plain
     assert "FAIL" in plain
@@ -207,12 +210,18 @@ def _seed_engagement(base: Path) -> Path:
     (eng / "master-report.md").write_text(
         "## [verified: high] SQLi\n- [lead] maybe\n", encoding="utf-8"
     )
-    (eng / "run-002-audit" / "engagement-explorer-profile.md").write_text("# p\n", encoding="utf-8")
+    (eng / "run-002-audit" / "engagement-explorer-profile.md").write_text(
+        "# p\n", encoding="utf-8"
+    )
     (audit / "audit.jsonl").write_text(
         "\n".join(
             json.dumps(e)
             for e in [
-                {"kind": "scan_start", "max_turns": 120, "ts": "2026-01-01T00:00:05+00:00"},
+                {
+                    "kind": "scan_start",
+                    "max_turns": 120,
+                    "ts": "2026-01-01T00:00:05+00:00",
+                },
                 {"kind": "llm_start", "turn": 1},
                 {
                     "kind": "tool_start",
@@ -241,7 +250,9 @@ def test_collect_state_full_pipeline(tmp_path: Path) -> None:
 
     assert state["current_run"] == "run-002-audit"
     assert state["current_phase"] == "auditor"
-    assert state["specialist_round"] == 1  # 1 explore dir - 2 exhausted runs, clamped to 1
+    assert (
+        state["specialist_round"] == 1
+    )  # 1 explore dir - 2 exhausted runs, clamped to 1
     assert state["turn"] == 2
     assert state["max_turns"] == 120
     assert state["context_pressure"] == 0.85
@@ -526,7 +537,13 @@ def test_render_tool_call_exec_command_regex_fallback() -> None:
 
 
 def test_render_tool_call_think_hides_output() -> None:
-    tc = {"turn": 3, "tool": "think", "input": "pondering", "output": "SECRET OUTPUT", "duration_ms": None}
+    tc = {
+        "turn": 3,
+        "tool": "think",
+        "input": "pondering",
+        "output": "SECRET OUTPUT",
+        "duration_ms": None,
+    }
     text = watch._render_tool_call(tc).plain
     assert "SECRET OUTPUT" not in text
     assert "pondering" in text
@@ -537,7 +554,9 @@ def test_render_tool_call_todo_summarizes() -> None:
         "turn": 4,
         "tool": "create_todo",
         "input": "",
-        "output": json.dumps({"created": [{"title": "first task"}, {"title": "second"}]}),
+        "output": json.dumps(
+            {"created": [{"title": "first task"}, {"title": "second"}]}
+        ),
         "duration_ms": None,
     }
     text = watch._render_tool_call(tc).plain
@@ -546,7 +565,13 @@ def test_render_tool_call_todo_summarizes() -> None:
 
 def test_render_tool_call_todo_unparseable_output_renders_empty() -> None:
     for output in ("not json at all", "[1, 2, 3]", "null"):
-        tc = {"turn": 4, "tool": "update_todo", "input": "", "output": output, "duration_ms": None}
+        tc = {
+            "turn": 4,
+            "tool": "update_todo",
+            "input": "",
+            "output": output,
+            "duration_ms": None,
+        }
         text = watch._render_tool_call(tc).plain
         assert "Traceback" not in text
 
@@ -646,9 +671,9 @@ def test_append_output_error_warn_separator_styles() -> None:
     text = Text()
     watch._append_output(text, "ERROR boom\nWARN leak\n==== phase ====\nplain noise")
     styles = [span.style for span in text._spans]
-    assert "bold yellow" in styles          # ERROR/WARN tokens
-    assert "dim italic" in styles           # ==== separator
-    assert "bold green" not in styles       # no PASS/FAIL in this input
+    assert "bold yellow" in styles  # ERROR/WARN tokens
+    assert "dim italic" in styles  # ==== separator
+    assert "bold green" not in styles  # no PASS/FAIL in this input
     assert text.plain.count("ERROR") == 1
 
 

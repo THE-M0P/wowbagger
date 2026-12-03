@@ -30,6 +30,7 @@ from textual.widgets import Footer, RichLog, Static
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _fmt_elapsed(seconds: int) -> str:
     h, rem = divmod(seconds, 3600)
     m, s = divmod(rem, 60)
@@ -47,6 +48,7 @@ def _truncate(text: str, maxlen: int) -> str:
 # ---------------------------------------------------------------------------
 # Data collection
 # ---------------------------------------------------------------------------
+
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     events = []
@@ -91,9 +93,9 @@ def _count_findings_from_report(engagement_dir: Path) -> dict[str, int] | None:
         text = report.read_text(encoding="utf-8")
     except OSError:
         return None
-    confirmed = len(re.findall(r'^#{1,4}\s*\[verified:', text, re.MULTILINE))
-    anomaly   = len(re.findall(r'^\s*-\s*\[anomaly-active\]', text, re.MULTILINE))
-    lead      = len(re.findall(r'^\s*-\s*\[lead\]', text, re.MULTILINE))
+    confirmed = len(re.findall(r"^#{1,4}\s*\[verified:", text, re.MULTILINE))
+    anomaly = len(re.findall(r"^\s*-\s*\[anomaly-active\]", text, re.MULTILINE))
+    lead = len(re.findall(r"^\s*-\s*\[lead\]", text, re.MULTILINE))
     return {"confirmed": confirmed, "anomaly": anomaly, "lead": lead}
 
 
@@ -340,7 +342,11 @@ def _audit_full_parse(w: _AuditWatch, path: Path) -> None:
             events.append(json.loads(line))
         except json.JSONDecodeError:
             continue
-    w.last_line_bytes = last_line if (last_line is not None and len(last_line) <= _MAX_BOUNDARY_LINE) else None
+    w.last_line_bytes = (
+        last_line
+        if (last_line is not None and len(last_line) <= _MAX_BOUNDARY_LINE)
+        else None
+    )
     _consume_events(w, events)
 
 
@@ -413,9 +419,7 @@ def _audit_watch_refresh(w: _AuditWatch, path: Path) -> None:
     w.offset += len(complete)
     w.mtime_ns = st.st_mtime_ns
     if last_line is not None:
-        w.last_line_bytes = (
-            last_line if len(last_line) <= _MAX_BOUNDARY_LINE else None
-        )
+        w.last_line_bytes = last_line if len(last_line) <= _MAX_BOUNDARY_LINE else None
     _consume_events(w, events)
 
 
@@ -575,7 +579,11 @@ def collect_state(engagement_dir: Path) -> dict[str, Any]:
         with contextlib.suppress(OSError):
             rst = report.stat()
             rkey = (rst.st_ino, rst.st_size, rst.st_mtime_ns)
-        if rkey is not None and cache.report_key == rkey and cache.report_counts is not None:
+        if (
+            rkey is not None
+            and cache.report_key == rkey
+            and cache.report_counts is not None
+        ):
             report_counts = cache.report_counts
         else:
             report_counts = _count_findings_from_report(engagement_dir)
@@ -630,7 +638,8 @@ def collect_state(engagement_dir: Path) -> dict[str, Any]:
             default=0,
         )
         explore_dirs = sum(
-            1 for d in engagement_dir.iterdir()
+            1
+            for d in engagement_dir.iterdir()
             if re.match(r"run-\d+-explore$", d.name) and d.is_dir()
         )
         state["specialist_round"] = max(1, explore_dirs - last_exhausted_run)
@@ -647,7 +656,9 @@ def collect_state(engagement_dir: Path) -> dict[str, Any]:
         state["max_turns"] = aw.max_turns
         if not started_at_str and aw.scan_start_ts:
             try:
-                start = datetime.fromisoformat(str(aw.scan_start_ts).replace("Z", "+00:00"))
+                start = datetime.fromisoformat(
+                    str(aw.scan_start_ts).replace("Z", "+00:00")
+                )
                 state["elapsed"] = int((datetime.now(UTC) - start).total_seconds())
             except ValueError:
                 pass
@@ -665,6 +676,7 @@ def collect_state(engagement_dir: Path) -> dict[str, Any]:
 # Formatting helpers
 # ---------------------------------------------------------------------------
 
+
 def _pressure_style(pct: float) -> str:
     if pct >= 0.80:
         return "bold red"
@@ -675,13 +687,15 @@ def _pressure_style(pct: float) -> str:
 
 def _clean_tool_output(out: str) -> str:
     out = re.sub(
-        r'^Chunk ID: \S+\nWall time: [^\n]+\nProcess [^\n]+\nOutput:\n?',
-        '', out, flags=re.MULTILINE,
+        r"^Chunk ID: \S+\nWall time: [^\n]+\nProcess [^\n]+\nOutput:\n?",
+        "",
+        out,
+        flags=re.MULTILINE,
     )
-    out = re.sub(r'(?m)^[ \t]*[=\-]{4,}[ \t]*$', '', out)
-    out = re.sub(r'\x1b\[[0-9;]*[mGKHF]', '', out)
-    out = re.sub(r'[^\x09\x0a\x20-\x7e]', ' ', out)
-    out = re.sub(r'\n{3,}', '\n\n', out)
+    out = re.sub(r"(?m)^[ \t]*[=\-]{4,}[ \t]*$", "", out)
+    out = re.sub(r"\x1b\[[0-9;]*[mGKHF]", "", out)
+    out = re.sub(r"[^\x09\x0a\x20-\x7e]", " ", out)
+    out = re.sub(r"\n{3,}", "\n\n", out)
     return out.strip()
 
 
@@ -693,8 +707,10 @@ def _fmt_duration(ms: int | None) -> str:
 
 def _clean_exec_input(inp: str) -> str:
     cleaned = re.sub(
-        r'^(?:\s*\w[\w_]*\s*\(\s*\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*)+',
-        '', inp, flags=re.DOTALL,
+        r"^(?:\s*\w[\w_]*\s*\(\s*\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*)+",
+        "",
+        inp,
+        flags=re.DOTALL,
     ).strip()
     return cleaned if cleaned else inp
 
@@ -703,14 +719,14 @@ def _append_output(text: Text, out: str, max_lines: int = 8) -> None:
     lines = [ln for ln in out.splitlines() if ln.strip()]
     for line in lines[:max_lines]:
         text.append("  ")
-        for part in re.split(r'\b(PASS|FAIL|ERROR|WARN)\b', line):
+        for part in re.split(r"\b(PASS|FAIL|ERROR|WARN)\b", line):
             if part == "PASS":
                 text.append("PASS", style="bold green")
             elif part == "FAIL":
                 text.append("FAIL", style="bold red")
             elif part in ("ERROR", "WARN"):
                 text.append(part, style="bold yellow")
-            elif re.match(r'^={2,}', part.strip()):
+            elif re.match(r"^={2,}", part.strip()):
                 text.append(part, style="dim italic")
             else:
                 text.append(part, style="dim")
@@ -723,6 +739,7 @@ def _append_output(text: Text, out: str, max_lines: int = 8) -> None:
 # Rich renderables
 # ---------------------------------------------------------------------------
 
+
 def _names_label(current: Any) -> str:
     """Render a coordinator 'current' value (name or parallel batch) as one label."""
     names = current if isinstance(current, list) else [current]
@@ -730,19 +747,19 @@ def _names_label(current: Any) -> str:
 
 
 def _render_status(state: dict[str, Any]) -> Any:
-    chain_state    = state.get("chain_state", {})
-    exhausted      = chain_state.get("exhausted", [])
-    current        = chain_state.get("current")
-    rounds_by      = chain_state.get("rounds_by_specialist", {})
-    turn           = state.get("turn", 0)
-    max_turns      = state.get("max_turns") or 120
-    ctx_pct        = float(state.get("context_pressure") or 0.0)
-    findings       = state.get("findings", {})
-    elapsed        = state.get("elapsed", 0)
-    thinking       = state.get("thinking", False)
-    compactions    = state.get("compactions", 0)
+    chain_state = state.get("chain_state", {})
+    exhausted = chain_state.get("exhausted", [])
+    current = chain_state.get("current")
+    rounds_by = chain_state.get("rounds_by_specialist", {})
+    turn = state.get("turn", 0)
+    max_turns = state.get("max_turns") or 120
+    ctx_pct = float(state.get("context_pressure") or 0.0)
+    findings = state.get("findings", {})
+    elapsed = state.get("elapsed", 0)
+    thinking = state.get("thinking", False)
+    compactions = state.get("compactions", 0)
     active_profile = state.get("active_profile")
-    is_done        = state.get("status") == "done"
+    is_done = state.get("status") == "done"
 
     status = Text()
     if chain_state:
@@ -841,7 +858,9 @@ def _render_status(state: dict[str, Any]) -> Any:
         phase_line.append(" · ".join(parts), style="dim")
         dead = phases[-1][1]
         if dead >= 2:
-            phase_line.append(f"  (dead {dead:.0f}s before first turn)", style="bold yellow")
+            phase_line.append(
+                f"  (dead {dead:.0f}s before first turn)", style="bold yellow"
+            )
 
     if phase_line is not None:
         return Group(status, phase_line, Rule(style="bright_black"), mid)
@@ -849,10 +868,10 @@ def _render_status(state: dict[str, Any]) -> Any:
 
 
 def _render_tool_call(tc: dict[str, Any]) -> Text:
-    t_num  = tc.get("turn", "?")
-    tool   = tc.get("tool", "?")
-    inp    = (tc.get("input") or "").strip()
-    out    = (tc.get("output") or "").strip()
+    t_num = tc.get("turn", "?")
+    tool = tc.get("tool", "?")
+    inp = (tc.get("input") or "").strip()
+    out = (tc.get("output") or "").strip()
     dur_ms = tc.get("duration_ms")
 
     if tool == "exec_command":
@@ -873,9 +892,17 @@ def _render_tool_call(tc: dict[str, Any]) -> Text:
             data = json.loads(out)
         except (ValueError, TypeError):
             data = None
-        todos = (data.get("created") or data.get("updated") or []) if isinstance(data, dict) else []
+        todos = (
+            (data.get("created") or data.get("updated") or [])
+            if isinstance(data, dict)
+            else []
+        )
         if todos:
-            first = todos[0].get("title", "") if isinstance(todos[0], dict) else str(todos[0])
+            first = (
+                todos[0].get("title", "")
+                if isinstance(todos[0], dict)
+                else str(todos[0])
+            )
             extra = f" (+{len(todos) - 1} more)" if len(todos) > 1 else ""
             out = f"{first}{extra}"
         else:
@@ -907,6 +934,7 @@ def _render_tool_call(tc: dict[str, Any]) -> Text:
 # ---------------------------------------------------------------------------
 # Textual app
 # ---------------------------------------------------------------------------
+
 
 class StatusPanel(Static):
     pass
@@ -953,7 +981,9 @@ class WatchApp(App):
 
     def compose(self) -> ComposeResult:
         yield StatusPanel()
-        yield RichLog(highlight=False, markup=False, auto_scroll=True, wrap=True, id="log")
+        yield RichLog(
+            highlight=False, markup=False, auto_scroll=True, wrap=True, id="log"
+        )
         yield Footer()
 
     def on_mount(self) -> None:
@@ -969,7 +999,7 @@ class WatchApp(App):
         all_tools = state.get("all_tools", [])
         new_count = len(all_tools)
         if new_count > self._rendered_count:
-            for tc in all_tools[self._rendered_count:]:
+            for tc in all_tools[self._rendered_count :]:
                 log.write(_render_tool_call(tc))
             self._rendered_count = new_count
             self._thinking_shown = False
@@ -990,6 +1020,7 @@ class WatchApp(App):
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
+
 
 def run_watch(args: argparse.Namespace) -> int:
     engagement_dir = Path(args.engagement).expanduser().resolve()

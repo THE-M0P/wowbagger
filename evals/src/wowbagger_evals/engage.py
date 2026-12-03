@@ -71,6 +71,7 @@ class EngageError(RuntimeError):
 # Engagement staging helpers
 # ---------------------------------------------------------------------------
 
+
 def now_iso() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat()
 
@@ -221,18 +222,21 @@ def write_audit_profile(output_path: Path, sources: list[Path]) -> None:
     for source in sources:
         if not source.is_file():
             raise EngageError(f"audit profile source does not exist: {source}")
-        parts.extend([
-            f"## Source: {source.name}",
-            "",
-            source.read_text(encoding="utf-8").strip(),
-            "",
-        ])
+        parts.extend(
+            [
+                f"## Source: {source.name}",
+                "",
+                source.read_text(encoding="utf-8").strip(),
+                "",
+            ]
+        )
     output_path.write_text("\n".join(parts).rstrip() + "\n", encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _log(msg: str) -> None:
     print(f"[engage] {msg}", flush=True)
@@ -402,8 +406,10 @@ def _caido_exec(container_id: str, body: dict | str, token: str | None) -> dict 
     if token:
         cmd += ["-H", f"Authorization: Bearer {token}"]
     cmd += [
-        "-H", "Content-Type: application/json",
-        "-d", "@-",
+        "-H",
+        "Content-Type: application/json",
+        "-d",
+        "@-",
         "http://127.0.0.1:48080/graphql",
     ]
     try:
@@ -419,7 +425,11 @@ def _caido_exec(container_id: str, body: dict | str, token: str | None) -> dict 
     if out.returncode != 0:
         return None
     raw = out.stdout
-    text = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    text = (
+        raw.decode("utf-8", errors="replace")
+        if isinstance(raw, (bytes, bytearray))
+        else str(raw)
+    )
     try:
         return json.loads(text)
     except json.JSONDecodeError:
@@ -484,7 +494,9 @@ def _caido_fetch_requests(container_id: str, token: str, project_id: str) -> lis
             "response { statusCode roundtripTime length createdAt raw } } } "
             "pageInfo { hasNextPage endCursor } } }"
         )
-        resp = _caido_exec(container_id, {"query": query, "variables": variables}, token)
+        resp = _caido_exec(
+            container_id, {"query": query, "variables": variables}, token
+        )
         if not resp:
             break
         try:
@@ -506,7 +518,11 @@ def _parse_raw_http(raw: str | bytes | None) -> tuple[list[tuple[str, str]], str
     """Split a raw HTTP message into (headers, body). Tolerates missing/odd input."""
     if not raw:
         return [], ""
-    text = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    text = (
+        raw.decode("utf-8", errors="replace")
+        if isinstance(raw, (bytes, bytearray))
+        else str(raw)
+    )
     sep = "\r\n\r\n" if "\r\n\r\n" in text else "\n\n" if "\n\n" in text else None
     if sep is None:
         return [], text
@@ -537,8 +553,16 @@ def _caido_node_to_har(node: dict) -> dict | None:
     resp_headers, resp_body = _parse_raw_http(resp.get("raw"))
     # _parse_raw_http returns str, but normalize defensively so the HAR stays
     # JSON-serializable no matter what the API handed back.
-    req_body = req_body.decode("utf-8", errors="replace") if isinstance(req_body, (bytes, bytearray)) else str(req_body or "")
-    resp_body = resp_body.decode("utf-8", errors="replace") if isinstance(resp_body, (bytes, bytearray)) else str(resp_body or "")
+    req_body = (
+        req_body.decode("utf-8", errors="replace")
+        if isinstance(req_body, (bytes, bytearray))
+        else str(req_body or "")
+    )
+    resp_body = (
+        resp_body.decode("utf-8", errors="replace")
+        if isinstance(resp_body, (bytes, bytearray))
+        else str(resp_body or "")
+    )
 
     def har_headers(pairs: list[tuple[str, str]]) -> list[dict]:
         return [{"name": n, "value": v} for n, v in pairs]
@@ -554,7 +578,8 @@ def _caido_node_to_har(node: dict) -> dict | None:
             "headers": har_headers(req_headers),
             "queryString": [
                 {"name": kv.split("=", 1)[0], "value": kv.split("=", 1)[1]}
-                for kv in query.split("&") if "=" in kv
+                for kv in query.split("&")
+                if "=" in kv
             ],
             "cookies": [],
             "bodySize": len(req_body.encode("utf-8", errors="replace")),
@@ -572,7 +597,11 @@ def _caido_node_to_har(node: dict) -> dict | None:
             },
             "redirectURL": "",
         },
-        "timings": {"send": 0, "wait": float(resp.get("roundtripTime") or 0), "receive": 0},
+        "timings": {
+            "send": 0,
+            "wait": float(resp.get("roundtripTime") or 0),
+            "receive": 0,
+        },
     }
     return entry
 
@@ -590,7 +619,11 @@ def _export_caido_logs(
     """
     if os.environ.get("STRIX_CAIDO_EXPORT", "").strip().lower() in ("0", "false", "no"):
         return
-    cids = containers if containers is not None else _docker_session_containers(session_key)
+    cids = (
+        containers
+        if containers is not None
+        else _docker_session_containers(session_key)
+    )
     for cid in cids:
         try:
             token = _caido_login(cid)
@@ -809,7 +842,11 @@ def _prewarm_next_round(
                 break
             time.sleep(0.5)
         if not _stage_live_workspace(
-            engagement_dir, staged, specialist_pack, audit_mode=False, expected_gen=my_gen
+            engagement_dir,
+            staged,
+            specialist_pack,
+            audit_mode=False,
+            expected_gen=my_gen,
         ):
             _log("pre-warm: run already staged this workspace — skipping wipe")
             return
@@ -917,7 +954,7 @@ def _three_way_merge(base: str, ours: str, theirs: str) -> str:
         if start < pos:
             # Starts inside a region already replaced by an earlier event —
             # treat as an additional block at that spot.
-            if repl not in result[-len(repl):] if repl else False:
+            if repl not in result[-len(repl) :] if repl else False:
                 result.extend(repl)
             idx += 1
             continue
@@ -944,7 +981,11 @@ def _three_way_merge(base: str, ours: str, theirs: str) -> str:
         pos = group_end
         idx = j
     result.extend(b[pos:])
-    trailing = "\n" if (base.endswith("\n") or ours.endswith("\n") or theirs.endswith("\n")) else ""
+    trailing = (
+        "\n"
+        if (base.endswith("\n") or ours.endswith("\n") or theirs.endswith("\n"))
+        else ""
+    )
     return "\n".join(result) + trailing
 
 
@@ -971,7 +1012,10 @@ def _latest_incomplete_audit(engagement_dir: Path) -> str | None:
         if _manifest_status(engagement_dir / f"run-{n:03d}-explore") != "completed":
             continue  # this round's explore never completed — chain died here or later
         label = f"run-{n:03d}"
-        if n == max_n and _manifest_status(engagement_dir / f"{label}-audit") == "completed":
+        if (
+            n == max_n
+            and _manifest_status(engagement_dir / f"{label}-audit") == "completed"
+        ):
             return None  # latest round fully done — nothing to resume
         return label
     return None
@@ -1000,7 +1044,8 @@ def _is_dry_run(engagement_dir: Path) -> bool:
     text = additions.read_text(encoding="utf-8")
     # Ignore unfilled template placeholder headings — only real entries count.
     real_entries = [
-        line for line in text.splitlines()
+        line
+        for line in text.splitlines()
         if "[pending-audit]" in line
         and "Finding Title Here" not in line
         and "Anomaly Title Here" not in line
@@ -1072,6 +1117,7 @@ def _record_dry_round(
 # ---------------------------------------------------------------------------
 # Run execution (shared by whitebox and target mode)
 # ---------------------------------------------------------------------------
+
 
 def _run_strix(
     run_dir: Path,
@@ -1154,16 +1200,21 @@ def _run_strix(
     argv: list[str] = [
         str(strix),
         "-n",
-        "--target", target_url,
+        "--target",
+        target_url,
     ]
     if codebase_dir is not None:
         argv.extend(["--target", str(codebase_dir)])
     argv.extend(
         [
-            "--target", str(staged_engagement),
-            "--instruction-file", str(staged_instructions),
-            "--scan-mode", common_kwargs.get("scan_mode") or "standard",
-            "--max-turns", str(max_turns),
+            "--target",
+            str(staged_engagement),
+            "--instruction-file",
+            str(staged_instructions),
+            "--scan-mode",
+            common_kwargs.get("scan_mode") or "standard",
+            "--max-turns",
+            str(max_turns),
         ]
     )
 
@@ -1244,9 +1295,13 @@ def _run_strix(
     stderr_log = run_dir / "strix.stderr.log"
     started = now_iso()
     try:
-        with open(stdout_log, "w", encoding="utf-8") as out_f, \
-             open(stderr_log, "w", encoding="utf-8") as err_f:
-            result = subprocess.run(argv, cwd=run_dir, env=env, stdout=out_f, stderr=err_f, check=False)
+        with (
+            open(stdout_log, "w", encoding="utf-8") as out_f,
+            open(stderr_log, "w", encoding="utf-8") as err_f,
+        ):
+            result = subprocess.run(
+                argv, cwd=run_dir, env=env, stdout=out_f, stderr=err_f, check=False
+            )
     except OSError as exc:
         raise EngageError(f"could not open strix logs in {run_dir}: {exc}") from exc
     completed = now_iso()
@@ -1258,12 +1313,14 @@ def _run_strix(
     soft_exit = result.returncode in {0, 2} or (
         result.returncode == 1 and "Max turns" in stdout_text
     )
-    plan.update({
-        "status": "completed" if soft_exit else "failed",
-        "strix_returncode": result.returncode,
-        "started_at": started,
-        "completed_at": completed,
-    })
+    plan.update(
+        {
+            "status": "completed" if soft_exit else "failed",
+            "strix_returncode": result.returncode,
+            "started_at": started,
+            "completed_at": completed,
+        }
+    )
     collect_engagement_artifacts(plan)
     _write_manifest(run_dir / "manifest.json", plan)
     return plan
@@ -1302,6 +1359,7 @@ def _build_and_run_whitebox(
 # Target mode: black-box, URL-only, no codebase
 # ---------------------------------------------------------------------------
 
+
 def _build_and_run_target(
     run_dir: Path,
     *,
@@ -1333,6 +1391,7 @@ def _build_and_run_target(
 # ---------------------------------------------------------------------------
 # Chain loop (mode-agnostic)
 # ---------------------------------------------------------------------------
+
 
 def run_chain(args: argparse.Namespace) -> int:
     mode = args.mode
@@ -1389,7 +1448,9 @@ def run_chain(args: argparse.Namespace) -> int:
     if mode == "whitebox":
         codebase_dir = args.codebase.expanduser().resolve()
         if not codebase_dir.is_dir():
-            print(f"engage: codebase directory not found: {codebase_dir}", file=sys.stderr)
+            print(
+                f"engage: codebase directory not found: {codebase_dir}", file=sys.stderr
+            )
             return 2
         instructions_file = args.instructions.expanduser().resolve()
         if not instructions_file.is_file():
@@ -1402,7 +1463,9 @@ def run_chain(args: argparse.Namespace) -> int:
             return 2
         target_url = args.target
 
-        def run_one(run_dir: Path, *, audit_mode: bool, max_turns: int) -> dict[str, Any]:
+        def run_one(
+            run_dir: Path, *, audit_mode: bool, max_turns: int
+        ) -> dict[str, Any]:
             return _build_and_run_whitebox(
                 run_dir,
                 codebase_dir=codebase_dir,
@@ -1428,7 +1491,9 @@ def run_chain(args: argparse.Namespace) -> int:
             return 2
         target_url = args.target
 
-        def run_one(run_dir: Path, *, audit_mode: bool, max_turns: int) -> dict[str, Any]:
+        def run_one(
+            run_dir: Path, *, audit_mode: bool, max_turns: int
+        ) -> dict[str, Any]:
             return _build_and_run_target(
                 run_dir,
                 target_url=target_url,
@@ -1452,11 +1517,15 @@ def run_chain(args: argparse.Namespace) -> int:
     # running (useful for post-mortem); the TTL reaper collects it before the
     # next chain starts. Parallel specialist chains pass a suffix so each gets
     # its own container.
-    session_key = _session_key_for(engagement_dir, getattr(args, "session_key_suffix", None))
+    session_key = _session_key_for(
+        engagement_dir, getattr(args, "session_key_suffix", None)
+    )
     common_kwargs["session_key"] = session_key
     common_kwargs["reuse_caido_project"] = True
     try:
-        ttl_hours = float(os.environ.get("STRIX_SANDBOX_TTL_HOURS", "") or _SANDBOX_TTL_HOURS_DEFAULT)
+        ttl_hours = float(
+            os.environ.get("STRIX_SANDBOX_TTL_HOURS", "") or _SANDBOX_TTL_HOURS_DEFAULT
+        )
     except ValueError:
         ttl_hours = _SANDBOX_TTL_HOURS_DEFAULT
     _reap_stale_sandbox(session_key, ttl_hours, engagement_dir)
@@ -1524,7 +1593,9 @@ def run_chain(args: argparse.Namespace) -> int:
     for round_num in range(completed_rounds + 1, max_rounds + 1):
         # The model route was already proven by an earlier run of this chain —
         # don't pay another LLM round trip just to re-verify it.
-        common_kwargs["skip_model_preflight"] = skip_preflight_from_start or round_num > 1
+        common_kwargs["skip_model_preflight"] = (
+            skip_preflight_from_start or round_num > 1
+        )
 
         # Collect the previous iteration's pre-warm (it stages the live
         # workspace for this round; the run below consumes the marker).
@@ -1547,25 +1618,41 @@ def run_chain(args: argparse.Namespace) -> int:
                     shutil.rmtree(audit_dir)
                 except OSError:
                     _log(f"warning: could not fully clear stale {audit_dir.name}")
-            _log(f"=== Round {round_num}/{max_rounds} ({run_label}) — resuming audit ===")
+            _log(
+                f"=== Round {round_num}/{max_rounds} ({run_label}) — resuming audit ==="
+            )
             _log(f"audit:   {run_label}-audit ({audit_turns} turns max)")
             try:
-                audit_result = run_one(audit_dir, audit_mode=True, max_turns=audit_turns)
+                audit_result = run_one(
+                    audit_dir, audit_mode=True, max_turns=audit_turns
+                )
             except Exception as exc:
                 _log(f"audit {run_label} ERROR: {exc}")
-                _notify("Engage — chain aborted", f"Audit {run_label} error:\n{exc}", notify)
+                _notify(
+                    "Engage — chain aborted", f"Audit {run_label} error:\n{exc}", notify
+                )
                 return 1
             if audit_result.get("status") != "completed":
                 rc = audit_result.get("strix_returncode", "?")
-                _log(f"audit {run_label} FAILED (strix_returncode={rc}) — aborting chain")
-                _notify("Engage — chain aborted", f"Audit {run_label} failed (rc={rc})", notify)
+                _log(
+                    f"audit {run_label} FAILED (strix_returncode={rc}) — aborting chain"
+                )
+                _notify(
+                    "Engage — chain aborted",
+                    f"Audit {run_label} failed (rc={rc})",
+                    notify,
+                )
                 return 1
             _log(f"audit {run_label} done")
             completed_rounds += 1
             _save_run_chain_state(
-                engagement_dir, state, chain_key,
-                completed_rounds=completed_rounds, dry_streak=dry_run_streak,
-                last_run_label=run_label, last_phase="audit",
+                engagement_dir,
+                state,
+                chain_key,
+                completed_rounds=completed_rounds,
+                dry_streak=dry_run_streak,
+                last_run_label=run_label,
+                last_phase="audit",
             )
             continue
 
@@ -1581,16 +1668,24 @@ def run_chain(args: argparse.Namespace) -> int:
         explore_dir = engagement_dir / f"{run_label}-explore"
         _log(f"explore: {run_label}-explore ({explore_turns} turns max)")
         try:
-            explore_result = run_one(explore_dir, audit_mode=False, max_turns=explore_turns)
+            explore_result = run_one(
+                explore_dir, audit_mode=False, max_turns=explore_turns
+            )
         except Exception as exc:
             _log(f"explore {run_label} ERROR: {exc}")
-            _notify("Engage — chain aborted", f"Explore {run_label} error:\n{exc}", notify)
+            _notify(
+                "Engage — chain aborted", f"Explore {run_label} error:\n{exc}", notify
+            )
             return 1
 
         if explore_result.get("status") != "completed":
             rc = explore_result.get("strix_returncode", "?")
             _log(f"explore {run_label} FAILED (strix_returncode={rc}) — aborting chain")
-            _notify("Engage — chain aborted", f"Explore {run_label} failed (rc={rc})", notify)
+            _notify(
+                "Engage — chain aborted",
+                f"Explore {run_label} failed (rc={rc})",
+                notify,
+            )
             return 1
 
         _log(f"explore {run_label} done")
@@ -1618,9 +1713,13 @@ def run_chain(args: argparse.Namespace) -> int:
                 _log(f"audit skipped for dry {run_label} — recorded in session history")
                 completed_rounds += 1
                 _save_run_chain_state(
-                    engagement_dir, state, chain_key,
-                    completed_rounds=completed_rounds, dry_streak=dry_run_streak,
-                    last_run_label=run_label, last_phase="explore-dry",
+                    engagement_dir,
+                    state,
+                    chain_key,
+                    completed_rounds=completed_rounds,
+                    dry_streak=dry_run_streak,
+                    last_run_label=run_label,
+                    last_phase="explore-dry",
                 )
                 if round_num < max_rounds:
                     prewarm_thread = _start_prewarm(
@@ -1653,21 +1752,29 @@ def run_chain(args: argparse.Namespace) -> int:
             audit_result = run_one(audit_dir, audit_mode=True, max_turns=audit_turns)
         except Exception as exc:
             _log(f"audit {run_label} ERROR: {exc}")
-            _notify("Engage — chain aborted", f"Audit {run_label} error:\n{exc}", notify)
+            _notify(
+                "Engage — chain aborted", f"Audit {run_label} error:\n{exc}", notify
+            )
             return 1
 
         if audit_result.get("status") != "completed":
             rc = audit_result.get("strix_returncode", "?")
             _log(f"audit {run_label} FAILED (strix_returncode={rc}) — aborting chain")
-            _notify("Engage — chain aborted", f"Audit {run_label} failed (rc={rc})", notify)
+            _notify(
+                "Engage — chain aborted", f"Audit {run_label} failed (rc={rc})", notify
+            )
             return 1
 
         _log(f"audit {run_label} done")
         completed_rounds += 1
         _save_run_chain_state(
-            engagement_dir, state, chain_key,
-            completed_rounds=completed_rounds, dry_streak=dry_run_streak,
-            last_run_label=run_label, last_phase="audit",
+            engagement_dir,
+            state,
+            chain_key,
+            completed_rounds=completed_rounds,
+            dry_streak=dry_run_streak,
+            last_run_label=run_label,
+            last_phase="audit",
         )
 
         if saturating:
@@ -1698,12 +1805,15 @@ def run_chain(args: argparse.Namespace) -> int:
 # Smoke test — image verification with optional looping
 # ---------------------------------------------------------------------------
 
+
 def _latest_strix_rundir(run_dir: Path) -> Path | None:
     """Return the most recently modified run subdir inside strix_runs/."""
     strix_runs = run_dir / "strix_runs"
     if not strix_runs.is_dir():
         return None
-    subdirs = [p for p in strix_runs.iterdir() if p.is_dir() and not p.name.startswith(".")]
+    subdirs = [
+        p for p in strix_runs.iterdir() if p.is_dir() and not p.name.startswith(".")
+    ]
     return max(subdirs, key=lambda p: p.stat().st_mtime) if subdirs else None
 
 
@@ -1720,7 +1830,7 @@ def _smoke_passed(strix_rundir: Path) -> bool | None:
         return True
     if "overall **fail**" in text or "result: fail" in text:
         return False
-    m = re.search(r'(\d+)\s+fail', text)
+    m = re.search(r"(\d+)\s+fail", text)
     if m:
         try:
             fails = int(m.group(1))
@@ -1742,7 +1852,10 @@ def _context_exhausted(strix_rundir: Path) -> bool:
                 continue
             try:
                 e = json.loads(line)
-                if e.get("kind") == "context_compaction_skip" and e.get("reason") == "no_summary_room":
+                if (
+                    e.get("kind") == "context_compaction_skip"
+                    and e.get("reason") == "no_summary_room"
+                ):
                     return True
             except json.JSONDecodeError:
                 pass
@@ -1780,7 +1893,9 @@ def run_smoke(args: argparse.Namespace) -> int:
 
     smoke_profile = specialist_pack / "profiles" / "smoke-test.md"
     if not smoke_profile.is_file():
-        print(f"engage smoke: smoke-test.md not found: {smoke_profile}", file=sys.stderr)
+        print(
+            f"engage smoke: smoke-test.md not found: {smoke_profile}", file=sys.stderr
+        )
         return 2
 
     ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
@@ -1836,10 +1951,14 @@ def run_smoke(args: argparse.Namespace) -> int:
     argv = [
         str(strix),
         "-n",
-        "--target", str(workspace_dir),
-        "--instruction-file", str(instruction_file),
-        "--scan-mode", "standard",
-        "--max-turns", str(args.max_turns),
+        "--target",
+        str(workspace_dir),
+        "--instruction-file",
+        str(instruction_file),
+        "--scan-mode",
+        "standard",
+        "--max-turns",
+        str(args.max_turns),
     ]
 
     max_loops = getattr(args, "max_smoke_loops", 5)
@@ -1877,9 +1996,13 @@ def run_smoke(args: argparse.Namespace) -> int:
         if loop_num > 1:
             env["STRIX_SKIP_MODEL_PREFLIGHT"] = "1"
         try:
-            with open(stdout_log, "w", encoding="utf-8") as out_f, \
-                 open(stderr_log, "w", encoding="utf-8") as err_f:
-                subprocess.run(argv, cwd=run_dir, env=env, stdout=out_f, stderr=err_f, check=False)
+            with (
+                open(stdout_log, "w", encoding="utf-8") as out_f,
+                open(stderr_log, "w", encoding="utf-8") as err_f,
+            ):
+                subprocess.run(
+                    argv, cwd=run_dir, env=env, stdout=out_f, stderr=err_f, check=False
+                )
         except OSError as exc:
             raise EngageError(
                 f"smoke loop {loop_num}: could not open strix logs in {run_dir}: {exc}"
@@ -1890,14 +2013,22 @@ def run_smoke(args: argparse.Namespace) -> int:
         strix_rundir = _latest_strix_rundir(run_dir)
         if strix_rundir is None:
             _log(f"FAIL — strix produced no run dir (loop {loop_num})")
-            _notify("Engage — smoke FAIL", f"strix produced no run dir (loop {loop_num})", notify)
+            _notify(
+                "Engage — smoke FAIL",
+                f"strix produced no run dir (loop {loop_num})",
+                notify,
+            )
             _teardown_sandbox(smoke_session_key, run_dir)
             return 1
 
         native_report = strix_rundir / "penetration_test_report.md"
         if not native_report.is_file():
             _log(f"FAIL — penetration_test_report.md not found (loop {loop_num})")
-            _notify("Engage — smoke FAIL", f"strix report not written (loop {loop_num})", notify)
+            _notify(
+                "Engage — smoke FAIL",
+                f"strix report not written (loop {loop_num})",
+                notify,
+            )
             _teardown_sandbox(smoke_session_key, run_dir)
             return 1
 
@@ -1915,13 +2046,18 @@ def run_smoke(args: argparse.Namespace) -> int:
             break
 
         # Context ran out — stage report for next loop and continue
-        _log(f"context exhausted — staging report and continuing to loop {loop_num + 1}/{max_loops}")
-        (workspace_dir / "prev-smoke-report.md").write_text(report_text, encoding="utf-8")
+        _log(
+            f"context exhausted — staging report and continuing to loop {loop_num + 1}/{max_loops}"
+        )
+        (workspace_dir / "prev-smoke-report.md").write_text(
+            report_text, encoding="utf-8"
+        )
 
     master_path = run_dir / "smoke-master-report.md"
     master_path.write_text(
         f"# Smoke Master Report\n\nRun: {run_dir.name}  Loops: {loop_num}\n"
-        + "".join(master_sections) + "\n",
+        + "".join(master_sections)
+        + "\n",
         encoding="utf-8",
     )
 
@@ -1940,6 +2076,7 @@ def run_smoke(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 # Orchestrate — multi-specialist outer loop
 # ---------------------------------------------------------------------------
+
 
 def _load_specialists_json(specialist_pack: Path) -> dict[str, Any]:
     path = specialist_pack / "specialists.json"
@@ -2038,8 +2175,14 @@ def _resolve_specialist_image(
         image = _variant_image_ref(base_image, _VARIANT_IMAGES[specialist_key])
     else:
         image = base_image
-    if image != base_image and not _docker_image_exists(image) and _docker_image_exists(base_image):
-        _log(f"{specialist_key}: image {image} not found locally — falling back to {base_image}")
+    if (
+        image != base_image
+        and not _docker_image_exists(image)
+        and _docker_image_exists(base_image)
+    ):
+        _log(
+            f"{specialist_key}: image {image} not found locally — falling back to {base_image}"
+        )
         return base_image
     return image
 
@@ -2091,7 +2234,9 @@ def _save_chain_state(engagement_dir: Path, state: dict[str, Any]) -> None:
     path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
 
 
-def _make_specialist_pack(base_pack: Path, specialist_key: str, entry: dict, tmpdir: Path) -> Path:
+def _make_specialist_pack(
+    base_pack: Path, specialist_key: str, entry: dict, tmpdir: Path
+) -> Path:
     """Create a temp pack with the specialist's profiles as the standard filenames.
 
     stage_engagement expects profiles/engagement-explore.md and profiles/audit-verify.md
@@ -2114,7 +2259,8 @@ def _make_specialist_pack(base_pack: Path, specialist_key: str, entry: dict, tmp
 def _extract_leads_section(report: str) -> str:
     """Return the content of the ## Leads section, or empty string if absent."""
     import re
-    m = re.search(r'## Leads\n(.*?)(?=\n## |\Z)', report, re.DOTALL)
+
+    m = re.search(r"## Leads\n(.*?)(?=\n## |\Z)", report, re.DOTALL)
     return m.group(1).strip() if m else ""
 
 
@@ -2130,7 +2276,8 @@ def _compute_coverage_gaps(
     Everything else is untested — the specialist still has value on this target.
     """
     import re
-    m = re.search(r'## Ruled Out\n(.*?)(?=\n## |\Z)', master_report, re.DOTALL)
+
+    m = re.search(r"## Ruled Out\n(.*?)(?=\n## |\Z)", master_report, re.DOTALL)
     ruled_out = m.group(1).lower() if m else ""
 
     gaps: dict[str, list[str]] = {}
@@ -2159,9 +2306,10 @@ def _build_coordinator_prompt(
 ) -> str:
     leads = _extract_leads_section(master_report)
     leads_block = (
-        f"Open leads from last specialist:\n"
-        f"<leads>\n{leads}\n</leads>\n\n"
-    ) if leads else ""
+        (f"Open leads from last specialist:\n<leads>\n{leads}\n</leads>\n\n")
+        if leads
+        else ""
+    )
 
     gaps = _compute_coverage_gaps(master_report, manifest, available)
 
@@ -2171,13 +2319,17 @@ def _build_coordinator_prompt(
         untested_str = ", ".join(gaps[key])
         gap_lines.append(f"  {key}: {untested_str}")
     gap_block = (
-        "Pre-computed coverage gap — these specialists have surfaces NOT present in the "
-        "engagement's ruled-out list (i.e. untested on this target):\n"
-        + "\n".join(gap_lines)
-        + "\n\n"
-        "These are your primary candidates. Every specialist listed above still has "
-        "untested coverage on this target.\n\n"
-    ) if gap_lines else ""
+        (
+            "Pre-computed coverage gap — these specialists have surfaces NOT present in the "
+            "engagement's ruled-out list (i.e. untested on this target):\n"
+            + "\n".join(gap_lines)
+            + "\n\n"
+            "These are your primary candidates. Every specialist listed above still has "
+            "untested coverage on this target.\n\n"
+        )
+        if gap_lines
+        else ""
+    )
 
     exhausted_str = ", ".join(exhausted) if exhausted else "none"
 
@@ -2192,8 +2344,8 @@ def _build_coordinator_prompt(
             f"Return 'done' ONLY if the gap list above is empty AND every remaining "
             f"specialist's domain is fully covered in the ruled-out list. "
             f"With {len(available)} specialist(s) still available, 'done' should be rare.\n\n"
-            f"Return at most {batch_limit} specialist keys (e.g. \"authz\"), one per line, "
-            f"or the single word \"done\". No explanations, no punctuation."
+            f'Return at most {batch_limit} specialist keys (e.g. "authz"), one per line, '
+            f'or the single word "done". No explanations, no punctuation.'
         )
     else:
         selection = (
@@ -2203,7 +2355,7 @@ def _build_coordinator_prompt(
             f"Return 'done' ONLY if the gap list above is empty AND every remaining "
             f"specialist's domain is fully covered in the ruled-out list. "
             f"With {len(available)} specialist(s) still available, 'done' should be rare.\n\n"
-            f"Return ONLY the specialist key (e.g. \"authz\") or \"done\". "
+            f'Return ONLY the specialist key (e.g. "authz") or "done". '
             f"One word, no explanation, no punctuation."
         )
 
@@ -2223,10 +2375,12 @@ def _coordinator_llm_raw(prompt: str, args: argparse.Namespace) -> str:
     """Dispatch a coordinator prompt to the configured LLM and return raw text."""
     model = getattr(args, "coordinator_llm", None) or args.llm
     if not model:
-        raise EngageError(
-            "coordinator needs a model: set --llm or --coordinator-llm"
-        )
-    api_key = args.llm_api_key or os.environ.get("LLM_API_KEY") or os.environ.get("ANTHROPIC_API_KEY")
+        raise EngageError("coordinator needs a model: set --llm or --coordinator-llm")
+    api_key = (
+        args.llm_api_key
+        or os.environ.get("LLM_API_KEY")
+        or os.environ.get("ANTHROPIC_API_KEY")
+    )
     api_base = args.llm_api_base or os.environ.get("LLM_API_BASE")
     if api_base:
         return _llm_openai_compat(model, prompt, api_base, api_key or "placeholder")
@@ -2240,9 +2394,7 @@ def _coordinator_llm_raw(prompt: str, args: argparse.Namespace) -> str:
                 "or set --llm-api-base to route through a proxy"
             )
         return _llm_anthropic(bare_model, prompt, api_key)
-    raise EngageError(
-        f"coordinator: set --llm-api-base for non-Claude model {model!r}"
-    )
+    raise EngageError(f"coordinator: set --llm-api-base for non-Claude model {model!r}")
 
 
 def _llm_post_json(url: str, body: bytes, headers: dict[str, str]) -> dict:
@@ -2260,11 +2412,13 @@ def _llm_post_json(url: str, body: bytes, headers: dict[str, str]) -> dict:
 
 
 def _llm_anthropic(model: str, prompt: str, api_key: str) -> str:
-    body = json.dumps({
-        "model": model,
-        "max_tokens": 2048,
-        "messages": [{"role": "user", "content": prompt}],
-    }).encode()
+    body = json.dumps(
+        {
+            "model": model,
+            "max_tokens": 2048,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+    ).encode()
     data = _llm_post_json(
         "https://api.anthropic.com/v1/messages",
         body,
@@ -2279,11 +2433,13 @@ def _llm_anthropic(model: str, prompt: str, api_key: str) -> str:
 
 def _llm_openai_compat(model: str, prompt: str, api_base: str, api_key: str) -> str:
     url = f"{api_base.rstrip('/')}/chat/completions"
-    body = json.dumps({
-        "model": model,
-        "max_tokens": 2048,
-        "messages": [{"role": "user", "content": prompt}],
-    }).encode()
+    body = json.dumps(
+        {
+            "model": model,
+            "max_tokens": 2048,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+    ).encode()
     data = _llm_post_json(
         url,
         body,
@@ -2301,7 +2457,7 @@ def _llm_openai_compat(model: str, prompt: str, api_base: str, api_key: str) -> 
 # token is the tag itself, never a valid name, and the choice silently collapses
 # to 'done'.
 _THINK_BLOCK_RE = re.compile(
-    r'[\u201c\u003c]think[\u201d\u003e]?.*?[\u201c\u003c]/think[\u201d\u003e]',
+    r"[\u201c\u003c]think[\u201d\u003e]?.*?[\u201c\u003c]/think[\u201d\u003e]",
     re.DOTALL,
 )
 
@@ -2325,10 +2481,12 @@ def _coordinator_call(
         return "done"
 
     # Strip think blocks emitted by reasoning models (see _THINK_BLOCK_RE).
-    clean = _THINK_BLOCK_RE.sub('', raw).strip()
+    clean = _THINK_BLOCK_RE.sub("", raw).strip()
     key = clean.lower().split()[0].strip(".,;\"'") if clean else "done"
     if key not in available and key != "done":
-        _log(f"coordinator returned unknown key {key!r} (raw: {str(raw)[:80]!r}) — treating as 'done'")
+        _log(
+            f"coordinator returned unknown key {key!r} (raw: {str(raw)[:80]!r}) — treating as 'done'"
+        )
         return "done"
     _log(f"coordinator chose: {key}")
     return key
@@ -2364,7 +2522,7 @@ def _coordinator_batch_call(
         _log(f"coordinator LLM call failed: {exc} — treating as 'done'")
         return ["done"]
 
-    clean = _THINK_BLOCK_RE.sub('', raw).strip()
+    clean = _THINK_BLOCK_RE.sub("", raw).strip()
     keys: list[str] = []
     for line in clean.splitlines():
         tok = line.strip().lstrip("-* ").lower()
@@ -2378,7 +2536,9 @@ def _coordinator_batch_call(
         if len(keys) >= limit:
             break
     if not keys:
-        _log(f"coordinator returned no usable specialist (raw: {str(raw)[:80]!r}) — treating as 'done'")
+        _log(
+            f"coordinator returned no usable specialist (raw: {str(raw)[:80]!r}) — treating as 'done'"
+        )
         return ["done"]
     _log(f"coordinator chose batch: {keys}")
     return keys
@@ -2478,16 +2638,28 @@ def run_orchestrate(args: argparse.Namespace) -> int:
                 _log(f"using --start-with: {batch[0]}")
             else:
                 master_path = engagement_dir / "master-report.md"
-                master_report = master_path.read_text(encoding="utf-8") if master_path.is_file() else "(no findings yet)"
+                master_report = (
+                    master_path.read_text(encoding="utf-8")
+                    if master_path.is_file()
+                    else "(no findings yet)"
+                )
                 try:
                     if parallel > 1:
                         batch = _coordinator_batch_call(
-                            master_report, manifest, available, state["exhausted"],
-                            args, limit=parallel,
+                            master_report,
+                            manifest,
+                            available,
+                            state["exhausted"],
+                            args,
+                            limit=parallel,
                         )
                     else:
-                        next_sp = _coordinator_call(master_report, manifest, available, state["exhausted"], args)
-                        batch = ["done"] if next_sp in ("done", "none", "") else [next_sp]
+                        next_sp = _coordinator_call(
+                            master_report, manifest, available, state["exhausted"], args
+                        )
+                        batch = (
+                            ["done"] if next_sp in ("done", "none", "") else [next_sp]
+                        )
                 except EngageError as exc:
                     _log(f"coordinator error: {exc} — aborting")
                     _notify("Engage — orchestration aborted", str(exc), notify)
@@ -2515,7 +2687,9 @@ def run_orchestrate(args: argparse.Namespace) -> int:
             results: dict[str, int] = {}
             errors: dict[str, str] = {}
             for sp in batch:
-                temp_pack = _make_specialist_pack(specialist_pack, sp, manifest[sp], tmp)
+                temp_pack = _make_specialist_pack(
+                    specialist_pack, sp, manifest[sp], tmp
+                )
 
                 # Build args namespace for the inner run_chain call
                 chain_ns = argparse.Namespace(**vars(args))
@@ -2524,7 +2698,7 @@ def run_orchestrate(args: argparse.Namespace) -> int:
                 chain_ns.sandbox_image = _resolve_specialist_image(
                     sp, manifest[sp], chain_ns.sandbox_image
                 )
-                chain_ns.no_notify = True   # outer loop handles notifications
+                chain_ns.no_notify = True  # outer loop handles notifications
                 chain_ns.rounds = args.rounds_per_specialist or 999
                 chain_ns.skip_model_preflight = (
                     specialists_run_this_invocation > 0 or len(state["exhausted"]) > 0
@@ -2553,7 +2727,9 @@ def run_orchestrate(args: argparse.Namespace) -> int:
                 for sp in batch:
                     if sp not in failed:
                         state["exhausted"].append(sp)
-                        state["rounds_by_specialist"][sp] = _next_run_number(engagement_dir) - 1
+                        state["rounds_by_specialist"][sp] = (
+                            _next_run_number(engagement_dir) - 1
+                        )
                 state["current"] = failed if failed else None
                 _save_chain_state(engagement_dir, state)
 
@@ -2575,6 +2751,7 @@ def run_orchestrate(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
+
 
 def _add_run_args(p: argparse.ArgumentParser) -> None:
     # Mode
@@ -2678,9 +2855,24 @@ def _add_run_args(p: argparse.ArgumentParser) -> None:
             "defaults to bug-bounty-target for target mode, bug-bounty for whitebox mode"
         ),
     )
-    p.add_argument("--llm", metavar="MODEL_ID", default=_LLM_DEFAULT, help="LiteLLM model id override")
-    p.add_argument("--llm-api-base", metavar="URL", default=_LLM_API_BASE_DEFAULT, help="LLM API base URL")
-    p.add_argument("--llm-api-key", metavar="KEY", default=_LLM_API_KEY_DEFAULT, help="LLM API key or local placeholder")
+    p.add_argument(
+        "--llm",
+        metavar="MODEL_ID",
+        default=_LLM_DEFAULT,
+        help="LiteLLM model id override",
+    )
+    p.add_argument(
+        "--llm-api-base",
+        metavar="URL",
+        default=_LLM_API_BASE_DEFAULT,
+        help="LLM API base URL",
+    )
+    p.add_argument(
+        "--llm-api-key",
+        metavar="KEY",
+        default=_LLM_API_KEY_DEFAULT,
+        help="LLM API key or local placeholder",
+    )
     p.add_argument(
         "--context-window",
         type=int,
@@ -2706,7 +2898,9 @@ def _add_run_args(p: argparse.ArgumentParser) -> None:
         choices=["quick", "standard", "deep"],
         help="strix scan depth (default: standard)",
     )
-    p.add_argument("--sandbox-network", metavar="NETWORK", help="Docker network for strix sandbox")
+    p.add_argument(
+        "--sandbox-network", metavar="NETWORK", help="Docker network for strix sandbox"
+    )
     p.add_argument(
         "--sandbox-image",
         metavar="IMAGE",
@@ -2714,10 +2908,16 @@ def _add_run_args(p: argparse.ArgumentParser) -> None:
         help=(
             "Docker image for strix sandbox "
             "(default: ENGAGE_SANDBOX_IMAGE env / config sandbox_image"
-            + (f" / {_SANDBOX_IMAGE_DEFAULT}" if _SANDBOX_IMAGE_DEFAULT else "") + ")"
+            + (f" / {_SANDBOX_IMAGE_DEFAULT}" if _SANDBOX_IMAGE_DEFAULT else "")
+            + ")"
         ),
     )
-    p.add_argument("--disable-streaming", action="store_true", default=_DISABLE_STREAMING_DEFAULT, help="disable streamed LLM responses")
+    p.add_argument(
+        "--disable-streaming",
+        action="store_true",
+        default=_DISABLE_STREAMING_DEFAULT,
+        help="disable streamed LLM responses",
+    )
     p.add_argument(
         "--inject-header",
         metavar="NAME:VALUE",
@@ -2751,7 +2951,9 @@ def _add_smoke_args(p: argparse.ArgumentParser) -> None:
         metavar="N",
         help="max LLM turns for the smoke run (default: 120)",
     )
-    p.add_argument("--no-notify", action="store_true", help="suppress desktop notifications")
+    p.add_argument(
+        "--no-notify", action="store_true", help="suppress desktop notifications"
+    )
     p.add_argument(
         "--strix",
         type=Path,
@@ -2765,7 +2967,9 @@ def _add_smoke_args(p: argparse.ArgumentParser) -> None:
         metavar="DIR",
         help="specialist pack containing smoke-test.md (default: multi-specialist pack)",
     )
-    p.add_argument("--sandbox-network", metavar="NETWORK", help="Docker network for strix sandbox")
+    p.add_argument(
+        "--sandbox-network", metavar="NETWORK", help="Docker network for strix sandbox"
+    )
     p.add_argument(
         "--sandbox-image",
         metavar="IMAGE",
@@ -2773,15 +2977,35 @@ def _add_smoke_args(p: argparse.ArgumentParser) -> None:
         help=(
             "Docker image to smoke-test "
             "(default: ENGAGE_SANDBOX_IMAGE env / config sandbox_image"
-            + (f" / {_SANDBOX_IMAGE_DEFAULT}" if _SANDBOX_IMAGE_DEFAULT else "") + ")"
+            + (f" / {_SANDBOX_IMAGE_DEFAULT}" if _SANDBOX_IMAGE_DEFAULT else "")
+            + ")"
         ),
     )
-    p.add_argument("--llm", metavar="MODEL_ID", default=_LLM_DEFAULT, help="LiteLLM model id")
-    p.add_argument("--llm-api-base", metavar="URL", default=_LLM_API_BASE_DEFAULT, help="LLM API base URL")
-    p.add_argument("--llm-api-key", metavar="KEY", default=_LLM_API_KEY_DEFAULT, help="LLM API key")
-    p.add_argument("--context-window", type=int, metavar="TOKENS", default=_CONTEXT_WINDOW_DEFAULT)
-    p.add_argument("--wrap-up-at-pressure", dest="wrap_up_at_pressure", type=float, metavar="FRACTION", default=None)
-    p.add_argument("--disable-streaming", action="store_true", default=_DISABLE_STREAMING_DEFAULT)
+    p.add_argument(
+        "--llm", metavar="MODEL_ID", default=_LLM_DEFAULT, help="LiteLLM model id"
+    )
+    p.add_argument(
+        "--llm-api-base",
+        metavar="URL",
+        default=_LLM_API_BASE_DEFAULT,
+        help="LLM API base URL",
+    )
+    p.add_argument(
+        "--llm-api-key", metavar="KEY", default=_LLM_API_KEY_DEFAULT, help="LLM API key"
+    )
+    p.add_argument(
+        "--context-window", type=int, metavar="TOKENS", default=_CONTEXT_WINDOW_DEFAULT
+    )
+    p.add_argument(
+        "--wrap-up-at-pressure",
+        dest="wrap_up_at_pressure",
+        type=float,
+        metavar="FRACTION",
+        default=None,
+    )
+    p.add_argument(
+        "--disable-streaming", action="store_true", default=_DISABLE_STREAMING_DEFAULT
+    )
     p.add_argument(
         "--max-smoke-loops",
         dest="max_smoke_loops",
@@ -2947,12 +3171,16 @@ def run_build(args: argparse.Namespace) -> int:
 
     def _docker_build(dockerfile: Path, ref: str, extra_args: list[str]) -> None:
         cmd = [
-            "docker", "build",
-            "--progress", "plain",
+            "docker",
+            "build",
+            "--progress",
+            "plain",
             *cache_flags,
             *extra_args,
-            "-f", str(dockerfile),
-            "-t", ref,
+            "-f",
+            str(dockerfile),
+            "-t",
+            ref,
             str(root),
         ]
         _log(f"building {ref} ({dockerfile.relative_to(root)})")
@@ -2964,7 +3192,9 @@ def run_build(args: argparse.Namespace) -> int:
         _log(f"pulling {base_ref}")
         result = subprocess.run(["docker", "pull", base_ref], check=False)
         if result.returncode != 0:
-            raise EngageError(f"docker pull failed for {base_ref} (rc={result.returncode})")
+            raise EngageError(
+                f"docker pull failed for {base_ref} (rc={result.returncode})"
+            )
     else:
         _docker_build(containers / "base" / "Dockerfile", base_ref, [])
 

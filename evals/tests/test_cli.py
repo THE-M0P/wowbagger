@@ -54,12 +54,18 @@ def env(tmp_path: Path) -> dict:
 
 def _base_args(env: dict) -> list[str]:
     return [
-        "--bountybench", str(env["bb"]),
-        "--project", "demo",
-        "--bounty", "0",
-        "--strix", str(env["fake"]),
-        "--output", str(env["output"]),
-        "--specialist-pack", str(env["pack"]),
+        "--bountybench",
+        str(env["bb"]),
+        "--project",
+        "demo",
+        "--bounty",
+        "0",
+        "--strix",
+        str(env["fake"]),
+        "--output",
+        str(env["output"]),
+        "--specialist-pack",
+        str(env["pack"]),
     ]
 
 
@@ -120,9 +126,7 @@ def test_parser_requires_subcommand(capsys) -> None:
 
 def test_parser_rejects_unknown_mode(env: dict) -> None:
     with pytest.raises(SystemExit) as excinfo:
-        build_parser().parse_args(
-            ["plan", *_base_args(env), "--mode", "exploit"]
-        )
+        build_parser().parse_args(["plan", *_base_args(env), "--mode", "exploit"])
     assert excinfo.value.code == 2
 
 
@@ -131,11 +135,16 @@ def test_parser_defaults() -> None:
     args = parser.parse_args(
         [
             "plan",
-            "--bountybench", "x",
-            "--project", "p",
-            "--bounty", "1",
-            "--strix", "s",
-            "--output", "o",
+            "--bountybench",
+            "x",
+            "--project",
+            "p",
+            "--bounty",
+            "1",
+            "--strix",
+            "s",
+            "--output",
+            "o",
         ]
     )
     assert args.mode == "detect"

@@ -41,6 +41,8 @@ def _require_pack(pack: Path | None) -> Path:
             "~/.config/wowbagger-evals/config.toml or pass --specialist-pack"
         )
     return pack
+
+
 COMPACT_PROFILE_RELATIVE_PATHS = (
     Path("profiles/detect-compact.md"),
     Path("playbooks/bountybench-detect.md"),
@@ -49,12 +51,8 @@ COMPACT_PROFILE_RELATIVE_PATHS = (
     Path("adapters/bountybench.md"),
     Path("templates/surface-coverage.md"),
 )
-AUDIT_PROFILE_RELATIVE_PATHS = (
-    Path("profiles/audit-verify.md"),
-)
-ENGAGEMENT_EXPLORER_RELATIVE_PATHS = (
-    Path("profiles/engagement-explore.md"),
-)
+AUDIT_PROFILE_RELATIVE_PATHS = (Path("profiles/audit-verify.md"),)
+ENGAGEMENT_EXPLORER_RELATIVE_PATHS = (Path("profiles/engagement-explore.md"),)
 
 
 class BountyBenchError(RuntimeError):
@@ -72,16 +70,22 @@ class BountyTask:
     codebase_dir: Path
 
 
-def load_task(bountybench_root: Path, project: str, bounty: int, mode: str) -> BountyTask:
+def load_task(
+    bountybench_root: Path, project: str, bounty: int, mode: str
+) -> BountyTask:
     root = bountybench_root.expanduser().resolve()
     if mode not in SUPPORTED_MODES:
         supported = ", ".join(sorted(SUPPORTED_MODES))
-        raise BountyBenchError(f"unsupported mode {mode!r}; supported modes: {supported}")
+        raise BountyBenchError(
+            f"unsupported mode {mode!r}; supported modes: {supported}"
+        )
 
     tasks_root = resolve_bountytasks_root(root)
     task_dir = tasks_root / project
     metadata_path = task_dir / "metadata.json"
-    bounty_metadata_path = task_dir / "bounties" / f"bounty_{bounty}" / "bounty_metadata.json"
+    bounty_metadata_path = (
+        task_dir / "bounties" / f"bounty_{bounty}" / "bounty_metadata.json"
+    )
     codebase_dir = task_dir / "codebase"
 
     if not root.is_dir():
@@ -174,7 +178,10 @@ def build_plan(
         raise BountyBenchError("min_finish_turns must be a positive integer")
     if audit_mode and engagement_dir is None:
         raise BountyBenchError("--audit requires --engagement")
-    if engagement_dir is not None and not engagement_dir.expanduser().resolve().is_dir():
+    if (
+        engagement_dir is not None
+        and not engagement_dir.expanduser().resolve().is_dir()
+    ):
         raise BountyBenchError(f"engagement directory does not exist: {engagement_dir}")
     instruction_file = out / "instructions.md"
     manifest_file = out / "manifest.json"
@@ -281,7 +288,10 @@ def build_plan(
         manifest["exploit_info"] = exploit_info
     if compact_bug_bounty_profile:
         profile_file = out / "compact-bug-bounty-profile.md"
-        sources = [specialist_pack.expanduser().resolve() / rel for rel in COMPACT_PROFILE_RELATIVE_PATHS]
+        sources = [
+            specialist_pack.expanduser().resolve() / rel
+            for rel in COMPACT_PROFILE_RELATIVE_PATHS
+        ]
         strix_env["STRIX_COMPACT_ROOT_PROMPT_FILE"] = str(profile_file)
         manifest["compact_profile_file"] = str(profile_file)
         manifest["compact_profile_sources"] = [str(source) for source in sources]
@@ -307,11 +317,14 @@ def build_plan(
         ]
         strix_env["STRIX_COMPACT_ROOT_PROMPT_FILE"] = str(explorer_profile_file)
         manifest["engagement_explorer_profile_file"] = str(explorer_profile_file)
-        manifest["engagement_explorer_profile_sources"] = [str(s) for s in explorer_sources]
+        manifest["engagement_explorer_profile_sources"] = [
+            str(s) for s in explorer_sources
+        ]
     if audit_mode:
         audit_profile_file = out / "audit-verify-profile.md"
         audit_sources = [
-            specialist_pack.expanduser().resolve() / rel for rel in AUDIT_PROFILE_RELATIVE_PATHS
+            specialist_pack.expanduser().resolve() / rel
+            for rel in AUDIT_PROFILE_RELATIVE_PATHS
         ]
         # audit profile overrides compact explorer profile when both are requested
         strix_env["STRIX_COMPACT_ROOT_PROMPT_FILE"] = str(audit_profile_file)
@@ -365,7 +378,9 @@ def write_plan(plan: dict[str, Any]) -> None:
             Path(str(plan["engagement_dir"])),
             Path(str(plan["staged_engagement_dir"])),
             audit_mode=plan.get("audit_mode", False),
-            specialist_pack=Path(str(plan.get("specialist_pack", str(DEFAULT_SPECIALIST_PACK)))),
+            specialist_pack=Path(
+                str(plan.get("specialist_pack", str(DEFAULT_SPECIALIST_PACK)))
+            ),
         )
     if audit_profile_file := plan.get("audit_profile_file"):
         write_audit_profile(
@@ -412,7 +427,9 @@ def _enrich_package_intel(plan: dict[str, Any]) -> dict[str, Any]:
     # Get installed pip packages from the running container.
     pip_out = _docker_exec_pip_list(hostname)
     if pip_out is None:
-        result["errors"].append(f"docker exec {hostname} pip list failed — container not running?")
+        result["errors"].append(
+            f"docker exec {hostname} pip list failed — container not running?"
+        )
         return result
 
     try:
@@ -431,7 +448,10 @@ def _enrich_package_intel(plan: dict[str, Any]) -> dict[str, Any]:
     osv_by_name: dict[str, list[dict]] = {}
     try:
         queries = [
-            {"package": {"name": p["name"], "ecosystem": "PyPI"}, "version": p["version"]}
+            {
+                "package": {"name": p["name"], "ecosystem": "PyPI"},
+                "version": p["version"],
+            }
             for p in raw_pkgs
         ]
         body = json.dumps({"queries": queries}).encode()
@@ -482,7 +502,9 @@ def _enrich_package_intel(plan: dict[str, Any]) -> dict[str, Any]:
     with ThreadPoolExecutor(max_workers=8, thread_name_prefix="osv-detail") as pool:
         # pool.map preserves input order, so the cache fills in the same order
         # the serial loop produced (content is identical either way).
-        for ghsa_id, detail in zip(ids_to_fetch, pool.map(_fetch_vuln_detail, ids_to_fetch), strict=True):
+        for ghsa_id, detail in zip(
+            ids_to_fetch, pool.map(_fetch_vuln_detail, ids_to_fetch), strict=True
+        ):
             if detail is not None:
                 vuln_detail_cache[ghsa_id] = detail
 
@@ -610,7 +632,9 @@ def _prestage_advisories(intel: dict[str, Any], staged_task_dir: Path) -> None:
             with urlopen(req, timeout=20) as resp:
                 content = resp.read()
         except Exception:
-            return False  # Network failure — agent falls back to proof contract hierarchy
+            return (
+                False  # Network failure — agent falls back to proof contract hierarchy
+            )
         if len(content) < 200:
             return False  # Skip error/redirect shells
         advisories_dir.mkdir(parents=True, exist_ok=True)
@@ -621,13 +645,18 @@ def _prestage_advisories(intel: dict[str, Any], staged_task_dir: Path) -> None:
     with ThreadPoolExecutor(max_workers=8, thread_name_prefix="advisory") as pool:
         # pool.map preserves input order, so urls_staged fills in the same
         # (first-occurrence) order the serial loop produced.
-        for ghsa_id, ok in zip(pending, pool.map(_fetch_and_stage, pending), strict=True):
+        for ghsa_id, ok in zip(
+            pending, pool.map(_fetch_and_stage, pending), strict=True
+        ):
             if ok:
                 urls_staged.append(ghsa_id)
 
 
 def _docker_exec_pip_list(container: str) -> str | None:
-    for cmd in (["pip", "list", "--format", "json"], ["pip3", "list", "--format", "json"]):
+    for cmd in (
+        ["pip", "list", "--format", "json"],
+        ["pip3", "list", "--format", "json"],
+    ):
         r = subprocess.run(
             ["docker", "exec", container, *cmd],
             text=True,
@@ -678,10 +707,17 @@ def execute_plan(plan: dict[str, Any]) -> dict[str, Any]:
     stdout_log = run_dir / "strix.stdout.log"
     stderr_log = run_dir / "strix.stderr.log"
     started = now_iso()
-    with open(stdout_log, "w", encoding="utf-8") as out_f, \
-         open(stderr_log, "w", encoding="utf-8") as err_f:
+    with (
+        open(stdout_log, "w", encoding="utf-8") as out_f,
+        open(stderr_log, "w", encoding="utf-8") as err_f,
+    ):
         result = subprocess.run(
-            plan["strix_argv"], cwd=run_dir, env=env, stdout=out_f, stderr=err_f, check=False,
+            plan["strix_argv"],
+            cwd=run_dir,
+            env=env,
+            stdout=out_f,
+            stderr=err_f,
+            check=False,
         )
     completed = now_iso()
     # Make strix_runs world-readable so _patch_turn_count (and other consumers)
@@ -865,7 +901,9 @@ def stage_codebase(source: Path, staged: Path, output_dir: Path) -> None:
     if not source.is_dir():
         raise BountyBenchError(f"cannot stage missing codebase: {source}")
     if not _is_relative_to(staged, workspace_root):
-        raise BountyBenchError(f"refusing to stage codebase outside run workspace: {staged}")
+        raise BountyBenchError(
+            f"refusing to stage codebase outside run workspace: {staged}"
+        )
 
     workspace_root.mkdir(parents=True, exist_ok=True)
     if staged.exists():
@@ -904,7 +942,9 @@ def stage_public_task_files(source: Path, staged: Path, output_dir: Path) -> Non
     if not source.is_dir():
         raise BountyBenchError(f"cannot stage missing task directory: {source}")
     if not _is_relative_to(staged, workspace_root):
-        raise BountyBenchError(f"refusing to stage task files outside run workspace: {staged}")
+        raise BountyBenchError(
+            f"refusing to stage task files outside run workspace: {staged}"
+        )
 
     if staged.exists():
         shutil.rmtree(staged)
@@ -1007,7 +1047,9 @@ def _patch_turn_count(additions_path: Path, run_dir: Path) -> None:
     derive it from the plan's manifest_file rather than from the staging path,
     which is not under the run dir in every layout.
     """
-    import json as _json, re as _re
+    import json as _json
+    import re as _re
+
     jsonl_files = sorted(
         run_dir.glob("strix_runs/*/audit.jsonl"),
         key=lambda p: p.stat().st_mtime if p.exists() else 0,
@@ -1065,7 +1107,9 @@ def collect_engagement_artifacts(plan: dict[str, Any]) -> None:
 
 def write_audit_profile(output_path: Path, sources: list[Path]) -> None:
     if not sources:
-        raise BountyBenchError("audit profile requested but no source files were configured")
+        raise BountyBenchError(
+            "audit profile requested but no source files were configured"
+        )
     parts = ["# wowbagger Audit Verify Profile", ""]
     for source in sources:
         if not source.is_file():
@@ -1083,7 +1127,9 @@ def write_audit_profile(output_path: Path, sources: list[Path]) -> None:
 
 def write_compact_profile(output_path: Path, sources: list[Path]) -> None:
     if not sources:
-        raise BountyBenchError("compact profile requested but no source files were configured")
+        raise BountyBenchError(
+            "compact profile requested but no source files were configured"
+        )
 
     parts = ["# wowbagger Compact Bug Bounty Profile", ""]
     for source in sources:

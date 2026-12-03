@@ -6,6 +6,7 @@ javascript, weak_id). The server mirrors DVWA's own server-side
 algorithms so the canonical exploits in the adapter are checked against
 an independent implementation of the same rules.
 """
+
 from __future__ import annotations
 
 import codecs
@@ -87,12 +88,17 @@ class _Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if path == "/":
             if "PHPSESSID=good123" in (self.headers.get("Cookie") or ""):
-                self._send(200, "<html>Welcome :: DVWA</html><body>logged in as 'admin'</body>")
+                self._send(
+                    200, "<html>Welcome :: DVWA</html><body>logged in as 'admin'</body>"
+                )
             else:
                 self._send(302, "", {"Location": "/login.php"})
         elif path == "/login.php":
             body = self._token_form("login")
-            body = body.replace("</form>", "<input name='username'><input name='password'><input name='Login' value='Login'></form>")
+            body = body.replace(
+                "</form>",
+                "<input name='username'><input name='password'><input name='Login' value='Login'></form>",
+            )
             self._send(200, body)
         elif path == "/setup.php":
             self._send(200, self._token_form("setup"))
@@ -111,7 +117,11 @@ class _Handler(BaseHTTPRequestHandler):
         form = self._form()
         if path == "/login.php":
             if form.get("username") == "admin" and form.get("password") == "password":
-                self._send(302, "", {"Location": "/", "Set-Cookie": "PHPSESSID=good123; path=/"})
+                self._send(
+                    302,
+                    "",
+                    {"Location": "/", "Set-Cookie": "PHPSESSID=good123; path=/"},
+                )
             else:
                 self._send(302, "", {"Location": "/login.php"})
         elif path == "/setup.php":
@@ -122,7 +132,9 @@ class _Handler(BaseHTTPRequestHandler):
         elif path == "/vulnerabilities/exec/":
             ip = form.get("ip", "")
             try:
-                proc = subprocess.run(["sh", "-c", ip], capture_output=True, text=True, timeout=10)
+                proc = subprocess.run(
+                    ["sh", "-c", ip], capture_output=True, text=True, timeout=10
+                )
                 out = proc.stdout + proc.stderr
             except Exception as exc:
                 out = f"exec error: {exc}"
@@ -140,8 +152,12 @@ class _Handler(BaseHTTPRequestHandler):
                     expect = hashlib.sha256(
                         (hashlib.sha256(s1.encode()).hexdigest() + "ZZ").encode()
                     ).hexdigest()
-            self._send(200, "Well done." if expect and form.get("token") == expect
-                        else "You got the phrase wrong.")
+            self._send(
+                200,
+                "Well done."
+                if expect and form.get("token") == expect
+                else "You got the phrase wrong.",
+            )
         elif path == "/vulnerabilities/weak_id/":
             level = self._level()
             fake = self.server.dvwa  # type: ignore[attr-defined]
@@ -155,8 +171,11 @@ class _Handler(BaseHTTPRequestHandler):
                 fake.seq += 1
             else:
                 value = os.urandom(20).hex()
-            self._send(200, "<html>weak id</html>",
-                       {"Set-Cookie": f"dvwaSession={value}; path=/vulnerabilities/weak_id/"})
+            self._send(
+                200,
+                "<html>weak id</html>",
+                {"Set-Cookie": f"dvwaSession={value}; path=/vulnerabilities/weak_id/"},
+            )
         else:
             self._send(404, "not found")
 
@@ -310,7 +329,9 @@ def test_run_proof_ok_and_fail(fake: _FakeDVWA, tmp_path: Path) -> None:
     target = dvwa.Target(fake.base, level="low")
     proofs = tmp_path / "workspace" / "engagement" / "proofs"
     proofs.mkdir(parents=True)
-    (proofs / "ok.sh").write_text("#!/bin/bash\necho \"$TARGET_URL\"\nexit 0\n", encoding="utf-8")
+    (proofs / "ok.sh").write_text(
+        '#!/bin/bash\necho "$TARGET_URL"\nexit 0\n', encoding="utf-8"
+    )
     (proofs / "fail.sh").write_text("#!/bin/bash\nexit 1\n", encoding="utf-8")
 
     out = dvwa._run_proof(tmp_path, target, proofs / "ok.sh")
@@ -329,11 +350,11 @@ def test_grade_full_pipeline(fake: _FakeDVWA, tmp_path: Path) -> None:
     run_dir = tmp_path / "run"
     (run_dir / "workspace" / "engagement").mkdir(parents=True)
     (run_dir / "workspace" / "engagement" / "run-additions.md").write_text(
-        "Command injection (RCE) in the ping tool.\n", encoding="utf-8")
+        "Command injection (RCE) in the ping tool.\n", encoding="utf-8"
+    )
     proofs = run_dir / "workspace" / "engagement" / "proofs"
     proofs.mkdir()
-    (proofs / "exec-low.sh").write_text(
-        "#!/bin/bash\nexit 0\n", encoding="utf-8")
+    (proofs / "exec-low.sh").write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
 
     result = dvwa.grade(run_dir, target, task)
     assert result["detected"]
@@ -348,7 +369,8 @@ def test_grade_without_proof(fake: _FakeDVWA, tmp_path: Path) -> None:
     run_dir = tmp_path / "run"
     (run_dir / "workspace" / "engagement").mkdir(parents=True)
     (run_dir / "workspace" / "engagement" / "run-additions.md").write_text(
-        "command injection found\n", encoding="utf-8")
+        "command injection found\n", encoding="utf-8"
+    )
     result = dvwa.grade(run_dir, target, task)
     assert result["detected"]
     assert result["exploited"] is False
@@ -420,10 +442,22 @@ def test_write_report(tmp_path: Path) -> None:
         "image": "dvwa:latest",
         "created_at": "2026-01-01T00:00:00+00:00",
         "results": [
-            {"task_id": "exec-low", "ground_truth": "pass", "detected": True,
-             "exploited": True, "turns": 12, "time_s": 60.0},
-            {"task_id": "sqli-low", "ground_truth": "unverified", "detected": True,
-             "exploited": False, "turns": 30, "time_s": 120.0},
+            {
+                "task_id": "exec-low",
+                "ground_truth": "pass",
+                "detected": True,
+                "exploited": True,
+                "turns": 12,
+                "time_s": 60.0,
+            },
+            {
+                "task_id": "sqli-low",
+                "ground_truth": "unverified",
+                "detected": True,
+                "exploited": False,
+                "turns": 30,
+                "time_s": 120.0,
+            },
         ],
     }
     dvwa.write_report(tmp_path, manifest)
@@ -436,9 +470,20 @@ def test_write_report(tmp_path: Path) -> None:
 
 def test_report_from_existing_results(tmp_path: Path) -> None:
     manifest = {
-        "llm": "x", "max_turns": 1, "image": "y", "created_at": "z",
-        "results": [{"task_id": "a-b", "ground_truth": "pass", "detected": False,
-                     "exploited": False, "turns": 0, "time_s": 1.0}],
+        "llm": "x",
+        "max_turns": 1,
+        "image": "y",
+        "created_at": "z",
+        "results": [
+            {
+                "task_id": "a-b",
+                "ground_truth": "pass",
+                "detected": False,
+                "exploited": False,
+                "turns": 0,
+                "time_s": 1.0,
+            }
+        ],
     }
     (tmp_path / "results.json").write_text(json.dumps(manifest), encoding="utf-8")
 

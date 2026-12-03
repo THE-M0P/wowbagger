@@ -23,7 +23,9 @@ def _smoke_pack(tmp_path: Path) -> Path:
     return pack
 
 
-def _fake_strix(tmp_path: Path, report: str, audit_events: list[dict] | None = None) -> Path:
+def _fake_strix(
+    tmp_path: Path, report: str, audit_events: list[dict] | None = None
+) -> Path:
     """A fake strix that writes a run dir with the native report + audit.jsonl."""
     body = f"""#!/usr/bin/env python3
 import json
@@ -71,7 +73,9 @@ def _smoke_args(tmp_path: Path, **overrides: Any) -> Namespace:
 @pytest.fixture()
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     torn_down: list[str] = []
-    monkeypatch.setattr(engage, "_teardown_sandbox", lambda key, *a: torn_down.append(key))
+    monkeypatch.setattr(
+        engage, "_teardown_sandbox", lambda key, *a: torn_down.append(key)
+    )
     _smoke_pack(tmp_path)
     return {"tmp": tmp_path, "torn_down": torn_down}
 
@@ -128,7 +132,9 @@ def test_smoke_missing_report(env: dict[str, Any], capsys) -> None:
     assert "penetration_test_report.md not found" in capsys.readouterr().out
 
 
-def test_smoke_context_exhaustion_continues_loop(env: dict[str, Any], capsys, monkeypatch) -> None:
+def test_smoke_context_exhaustion_continues_loop(
+    env: dict[str, Any], capsys, monkeypatch
+) -> None:
     """Unclear verdict + no_summary_room → loop 2 runs with the previous report
     staged and the model preflight skipped."""
     tmp = env["tmp"]
@@ -253,9 +259,16 @@ def test_smoke_env_assembly(env: dict[str, Any], monkeypatch) -> None:
     monkeypatch.setattr(engage.subprocess, "run", capturing_run)
     _fake_strix(tmp, "unused")
     rc = engage.run_smoke(
-        _smoke_args(tmp, sandbox_image="img:1", sandbox_network="net1", llm="m",
-                    llm_api_base="http://x", llm_api_key="k", context_window=999,
-                    wrap_up_at_pressure=0.8)
+        _smoke_args(
+            tmp,
+            sandbox_image="img:1",
+            sandbox_network="net1",
+            llm="m",
+            llm_api_base="http://x",
+            llm_api_key="k",
+            context_window=999,
+            wrap_up_at_pressure=0.8,
+        )
     )
     assert rc == 0
     env_out = captured["env"]
@@ -274,7 +287,9 @@ def test_smoke_env_assembly(env: dict[str, Any], monkeypatch) -> None:
     assert "--target" in captured["argv"]
 
 
-def test_smoke_wrap_up_pressure_env(env: dict[str, Any], capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_smoke_wrap_up_pressure_env(
+    env: dict[str, Any], capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """wrap_up_at_pressure is forwarded into the strix env."""
     tmp = env["tmp"]
     _fake_strix(tmp, "Overall **PASS** — all tools verified.")
@@ -285,13 +300,16 @@ def test_smoke_wrap_up_pressure_env(env: dict[str, Any], capsys, monkeypatch: py
         e = kwargs.get("env", {})
         seen.append(e.get("STRIX_CONTEXT_WRAP_UP_PRESSURE"))
         return real_run(argv, **kwargs)
+
     monkeypatch.setattr(engage.subprocess, "run", recording_run)
     rc = engage.run_smoke(_smoke_args(tmp, wrap_up_at_pressure=0.9))
     assert rc == 0
     assert seen and seen[0] == "0.9"
 
 
-def test_smoke_log_open_error(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_smoke_log_open_error(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """If the strix log files can't be opened, the loop aborts with an EngageError."""
     import builtins
 
@@ -303,6 +321,7 @@ def test_smoke_log_open_error(env: dict[str, Any], monkeypatch: pytest.MonkeyPat
         if str(path).endswith(".stdout.log"):
             raise OSError("disk full")
         return orig_open(path, *a, **k)
+
     monkeypatch.setattr(builtins, "open", fake_open)
     try:
         with pytest.raises(engage.EngageError, match="could not open strix logs"):
@@ -311,7 +330,9 @@ def test_smoke_log_open_error(env: dict[str, Any], monkeypatch: pytest.MonkeyPat
         monkeypatch.setattr(builtins, "open", orig_open)
 
 
-def test_smoke_disable_streaming_env(env: dict[str, Any], capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_smoke_disable_streaming_env(
+    env: dict[str, Any], capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """disable_streaming is forwarded into the strix env."""
     tmp = env["tmp"]
     _fake_strix(tmp, "Overall **PASS** — all tools verified.")
@@ -322,6 +343,7 @@ def test_smoke_disable_streaming_env(env: dict[str, Any], capsys, monkeypatch: p
         e = kwargs.get("env", {})
         seen.append(e.get("LLM_DISABLE_STREAMING"))
         return real_run(argv, **kwargs)
+
     monkeypatch.setattr(engage.subprocess, "run", recording_run)
     rc = engage.run_smoke(_smoke_args(tmp, disable_streaming=True))
     assert rc == 0

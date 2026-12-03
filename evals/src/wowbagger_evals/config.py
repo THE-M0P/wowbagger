@@ -6,6 +6,7 @@ Config file location: $XDG_CONFIG_HOME/wowbagger-evals/config.toml
 (defaults to ~/.config/wowbagger-evals/config.toml).
 Copy config.example.toml (repo root) there and fill in 4 lines to make this portable.
 """
+
 from __future__ import annotations
 
 import os
@@ -55,10 +56,7 @@ def _which(name: str) -> Path | None:
 # Resolved defaults — used as fallbacks when CLI flags are not provided
 # ---------------------------------------------------------------------------
 
-STRIX_BIN: Path | None = (
-    _resolve("STRIX_BIN", "strix")
-    or _which("strix")
-)
+STRIX_BIN: Path | None = _resolve("STRIX_BIN", "strix") or _which("strix")
 
 # Auto-detect specialists/ from the cloned repo layout when installed in editable mode.
 # __file__ = <repo>/evals/src/wowbagger_evals/config.py
@@ -68,16 +66,14 @@ _candidate = Path(__file__).parent.parent.parent.parent / "specialists"
 if _candidate.is_dir():
     _repo_specialists = _candidate
 
-SPECIALIST_PACK: Path | None = (
-    _resolve("ENGAGE_SPECIALIST_PACK", "specialist_pack")
-    or (_repo_specialists / "bug-bounty" if _repo_specialists else None)
-)
+SPECIALIST_PACK: Path | None = _resolve(
+    "ENGAGE_SPECIALIST_PACK", "specialist_pack"
+) or (_repo_specialists / "bug-bounty" if _repo_specialists else None)
 
 # Smoke-test pack — must contain profiles/smoke-test.md.
-SMOKE_SPECIALIST_PACK: Path | None = (
-    _resolve("ENGAGE_SMOKE_SPECIALIST_PACK", "smoke_specialist_pack")
-    or (_repo_specialists / "multi-specialist" if _repo_specialists else None)
-)
+SMOKE_SPECIALIST_PACK: Path | None = _resolve(
+    "ENGAGE_SMOKE_SPECIALIST_PACK", "smoke_specialist_pack"
+) or (_repo_specialists / "multi-specialist" if _repo_specialists else None)
 
 TARGET_SPECIALIST_PACK: Path | None = (
     _resolve("ENGAGE_TARGET_SPECIALIST_PACK", "target_specialist_pack")
@@ -94,9 +90,8 @@ EVALS_REPO_DIR: Path = (
 
 # Default Docker sandbox image. Set ENGAGE_SANDBOX_IMAGE or config sandbox_image
 # so you don't have to pass --sandbox-image on every invocation.
-SANDBOX_IMAGE: str | None = (
-    os.environ.get("ENGAGE_SANDBOX_IMAGE")
-    or (str(_cfg["sandbox_image"]) if "sandbox_image" in _cfg else None)
+SANDBOX_IMAGE: str | None = os.environ.get("ENGAGE_SANDBOX_IMAGE") or (
+    str(_cfg["sandbox_image"]) if "sandbox_image" in _cfg else None
 )
 
 # ---------------------------------------------------------------------------
@@ -106,7 +101,9 @@ SANDBOX_IMAGE: str | None = (
 # Repo root auto-detection: this file lives at <root>/evals/src/wowbagger_evals/config.py.
 _repo_root: Path | None = None
 _candidate_root = Path(__file__).resolve().parents[3]
-if (_candidate_root / "containers").is_dir() and (_candidate_root / "specialists").is_dir():
+if (_candidate_root / "containers").is_dir() and (
+    _candidate_root / "specialists"
+).is_dir():
     _repo_root = _candidate_root
 
 # Base directory for all run outputs: smoke runs (<runs_dir>/smoke/) and the
@@ -122,18 +119,14 @@ RUNS_DIR: Path = (
 
 # Host directory holding a nuclei-templates clone, mounted read-only into the
 # sandbox when present. Env var: ENGAGE_NUCLEI_TEMPLATES
-NUCLEI_TEMPLATES_DIR: Path = (
-    _resolve("ENGAGE_NUCLEI_TEMPLATES", "nuclei_templates_dir")
-    or (Path.home() / "nuclei-templates")
-)
+NUCLEI_TEMPLATES_DIR: Path = _resolve(
+    "ENGAGE_NUCLEI_TEMPLATES", "nuclei_templates_dir"
+) or (Path.home() / "nuclei-templates")
 
 # Strix runtime per-user state dir (cli-config.json, mcp-servers.json,
 # viewer-auth.json, threat-model cache, telemetry marker). Forwarded to the
 # strix subprocess as STRIX_HOME. Env var: STRIX_HOME
-STRIX_HOME: Path = (
-    _resolve("STRIX_HOME", "strix_home")
-    or (Path.home() / ".strix")
-)
+STRIX_HOME: Path = _resolve("STRIX_HOME", "strix_home") or (Path.home() / ".strix")
 
 # LLM settings — set in config.toml or env vars to avoid repeating on every invocation.
 # Claude models need the anthropic/ prefix (e.g. anthropic/claude-haiku-4-5-20251001).
@@ -180,19 +173,22 @@ def _cfg_number(key: str, cast: type[NumberT]) -> NumberT | None:
     return None
 
 
-CONTEXT_WINDOW: int | None = (
-    _env_number("STRIX_CONTEXT_WINDOW_TOKENS", int)
-    or _cfg_number("context_window", int)
-)
-DISABLE_STREAMING: bool = (
-    os.environ.get("ENGAGE_DISABLE_STREAMING", "").lower() in ("1", "true", "yes")
-    or bool(_cfg.get("disable_streaming", False))
-)
+CONTEXT_WINDOW: int | None = _env_number(
+    "STRIX_CONTEXT_WINDOW_TOKENS", int
+) or _cfg_number("context_window", int)
+DISABLE_STREAMING: bool = os.environ.get("ENGAGE_DISABLE_STREAMING", "").lower() in (
+    "1",
+    "true",
+    "yes",
+) or bool(_cfg.get("disable_streaming", False))
 
 # Turn limits and context wrap-up — set once in config rather than repeating on every invocation.
-EXPLORE_TURNS: int = _env_number("ENGAGE_EXPLORE_TURNS", int) or _cfg_number("explore_turns", int) or 50
-AUDIT_TURNS: int = _env_number("ENGAGE_AUDIT_TURNS", int) or _cfg_number("audit_turns", int) or 40
-WRAP_UP_AT_PRESSURE: float | None = (
-    _env_number("ENGAGE_WRAP_UP_AT_PRESSURE", float)
-    or _cfg_number("wrap_up_at_pressure", float)
+EXPLORE_TURNS: int = (
+    _env_number("ENGAGE_EXPLORE_TURNS", int) or _cfg_number("explore_turns", int) or 50
 )
+AUDIT_TURNS: int = (
+    _env_number("ENGAGE_AUDIT_TURNS", int) or _cfg_number("audit_turns", int) or 40
+)
+WRAP_UP_AT_PRESSURE: float | None = _env_number(
+    "ENGAGE_WRAP_UP_AT_PRESSURE", float
+) or _cfg_number("wrap_up_at_pressure", float)

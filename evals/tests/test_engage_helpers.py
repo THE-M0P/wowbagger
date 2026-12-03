@@ -42,7 +42,9 @@ def test_patch_turn_count_engage(tmp_path: Path) -> None:
     assert additions.read_text() == "Explorer turns used: TBD\n"
     jsonl_dir = run_dir / "strix_runs" / "scan1"
     jsonl_dir.mkdir(parents=True)
-    (jsonl_dir / "audit.jsonl").write_text('{"kind": "llm_start"}\n' * 3, encoding="utf-8")
+    (jsonl_dir / "audit.jsonl").write_text(
+        '{"kind": "llm_start"}\n' * 3, encoding="utf-8"
+    )
     engage._patch_turn_count(additions, run_dir)
     assert "3 (adapter-counted)" in additions.read_text()
 
@@ -81,7 +83,11 @@ def test_collect_artifacts_audit_fast_path_copy(tmp_path: Path) -> None:
     (staged / ".merge-base-master.md").write_text(base, encoding="utf-8")
     (eng / "master-report.md").write_text(base, encoding="utf-8")
     engage.collect_engagement_artifacts(
-        {"engagement_dir": str(eng), "staged_engagement_dir": str(staged), "audit_mode": True}
+        {
+            "engagement_dir": str(eng),
+            "staged_engagement_dir": str(staged),
+            "audit_mode": True,
+        }
     )
     assert (eng / "master-report.md").read_text() == base + "audited\n"
 
@@ -99,7 +105,11 @@ def test_collect_artifacts_audit_noop_keeps_theirs(tmp_path: Path) -> None:
     theirs = base + "- their-finding\n"
     (eng / "master-report.md").write_text(theirs, encoding="utf-8")
     engage.collect_engagement_artifacts(
-        {"engagement_dir": str(eng), "staged_engagement_dir": str(staged), "audit_mode": True}
+        {
+            "engagement_dir": str(eng),
+            "staged_engagement_dir": str(staged),
+            "audit_mode": True,
+        }
     )
     assert (eng / "master-report.md").read_text() == theirs
 
@@ -116,7 +126,11 @@ def test_collect_artifacts_audit_identical_edits_no_rewrite(tmp_path: Path) -> N
     (staged / ".merge-base-master.md").write_text(base, encoding="utf-8")
     (eng / "master-report.md").write_text(both, encoding="utf-8")
     engage.collect_engagement_artifacts(
-        {"engagement_dir": str(eng), "staged_engagement_dir": str(staged), "audit_mode": True}
+        {
+            "engagement_dir": str(eng),
+            "staged_engagement_dir": str(staged),
+            "audit_mode": True,
+        }
     )
     assert (eng / "master-report.md").read_text() == both
 
@@ -126,7 +140,9 @@ def test_collect_artifacts_explorer(tmp_path: Path) -> None:
     eng.mkdir()
     staged = tmp_path / "run" / "workspace" / "engagement"
     staged.mkdir(parents=True)
-    (staged / "run-additions.md").write_text("Explorer turns used: TBD\n- [pending-audit] f\n", encoding="utf-8")
+    (staged / "run-additions.md").write_text(
+        "Explorer turns used: TBD\n- [pending-audit] f\n", encoding="utf-8"
+    )
     (staged / "app-model.md").write_text("# model\n", encoding="utf-8")
     jsonl_dir = tmp_path / "run" / "strix_runs" / "scan1"
     jsonl_dir.mkdir(parents=True)
@@ -169,7 +185,10 @@ def test_write_manifest_private(tmp_path: Path) -> None:
 def test_notify(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[list[str]] = []
     monkeypatch.setattr(
-        engage.subprocess, "run", lambda argv, **kw: calls.append(list(argv)) or subprocess.CompletedProcess(argv, 0)
+        engage.subprocess,
+        "run",
+        lambda argv, **kw: calls.append(list(argv))
+        or subprocess.CompletedProcess(argv, 0),
     )
     engage._notify("t", "b", enabled=False)
     assert calls == []
@@ -178,10 +197,15 @@ def test_notify(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "title" in calls[0] and "body" in calls[0]
 
 
-def test_fixup_strix_runs_permissions(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_fixup_strix_runs_permissions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     calls: list[list[str]] = []
     monkeypatch.setattr(
-        engage.subprocess, "run", lambda argv, **kw: calls.append(list(argv)) or subprocess.CompletedProcess(argv, 0)
+        engage.subprocess,
+        "run",
+        lambda argv, **kw: calls.append(list(argv))
+        or subprocess.CompletedProcess(argv, 0),
     )
     # Missing dir → no-op.
     engage._fixup_strix_runs_permissions(tmp_path / "nope")
@@ -204,10 +228,14 @@ def test_fixup_strix_runs_permissions(monkeypatch: pytest.MonkeyPatch, tmp_path:
 # ---------------------------------------------------------------------------
 
 
-def _fake_docker_ps(monkeypatch: pytest.MonkeyPatch, ids: list[str], rc: int = 0) -> None:
+def _fake_docker_ps(
+    monkeypatch: pytest.MonkeyPatch, ids: list[str], rc: int = 0
+) -> None:
     def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
         if argv[:2] == ["docker", "ps"]:
-            return subprocess.CompletedProcess(argv, rc, stdout="\n".join(ids) + "\n", stderr="")
+            return subprocess.CompletedProcess(
+                argv, rc, stdout="\n".join(ids) + "\n", stderr=""
+            )
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     monkeypatch.setattr(engage.subprocess, "run", fake_run)
@@ -218,6 +246,7 @@ def test_docker_session_containers(monkeypatch: pytest.MonkeyPatch) -> None:
     assert engage._docker_session_containers("wb-x") == ["abc123", "def456"]
     _fake_docker_ps(monkeypatch, [], rc=1)
     assert engage._docker_session_containers("wb-x") == []
+
     def boom(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
         raise OSError("no docker")
 
@@ -228,7 +257,9 @@ def test_docker_session_containers(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_container_age_hours(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
         if argv[:2] == ["docker", "inspect"]:
-            return subprocess.CompletedProcess(argv, 0, stdout="2026-01-01T00:00:00Z\n", stderr="")
+            return subprocess.CompletedProcess(
+                argv, 0, stdout="2026-01-01T00:00:00Z\n", stderr=""
+            )
         raise AssertionError(f"unexpected: {argv}")
 
     monkeypatch.setattr(engage.subprocess, "run", fake_run)
@@ -252,10 +283,16 @@ def test_container_age_hours(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_reap_stale_sandbox(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     reaped: list[str] = []
     exported: list[Any] = []
-    monkeypatch.setattr(engage, "_docker_session_containers", lambda k: ["fresh1", "stale1"])
+    monkeypatch.setattr(
+        engage, "_docker_session_containers", lambda k: ["fresh1", "stale1"]
+    )
     ages = {"fresh1": 1.0, "stale1": 30.0}
     monkeypatch.setattr(engage, "_container_age_hours", lambda cid: ages[cid])
-    monkeypatch.setattr(engage, "_export_caido_logs", lambda key, eng, containers=None: exported.append(containers))
+    monkeypatch.setattr(
+        engage,
+        "_export_caido_logs",
+        lambda key, eng, containers=None: exported.append(containers),
+    )
 
     def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
         if argv[:2] == ["docker", "rm"]:
@@ -268,7 +305,9 @@ def test_reap_stale_sandbox(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     assert exported == [["stale1"]]
 
 
-def test_teardown_sandbox_drops_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_teardown_sandbox_drops_state(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     removed: list[str] = []
     monkeypatch.setattr(engage, "_docker_session_containers", lambda k: ["cid9"])
     monkeypatch.setattr(engage, "_export_caido_logs", lambda *a, **k: None)
@@ -355,13 +394,19 @@ def test_allocate_run_number_minimum_matches_reservation(tmp_path: Path) -> None
     n = engage._allocate_run_number(eng, minimum=5)
     assert n == 5
     assert (eng / "run-005-explore").is_dir()
-    assert sorted(p.name for p in eng.iterdir()) == ["run-001-explore", "run-005-explore"]
+    assert sorted(p.name for p in eng.iterdir()) == [
+        "run-001-explore",
+        "run-005-explore",
+    ]
 
 
 def test_live_staged_path_namespacing(tmp_path: Path) -> None:
     eng = tmp_path / "eng"
     assert engage._live_staged_path(eng, {}) == eng / "live" / "engagement"
-    assert engage._live_staged_path(eng, {"stage_namespace": "live/alpha"}) == eng / "live" / "alpha" / "engagement"
+    assert (
+        engage._live_staged_path(eng, {"stage_namespace": "live/alpha"})
+        == eng / "live" / "alpha" / "engagement"
+    )
 
 
 def test_next_run_number(tmp_path: Path) -> None:
@@ -427,7 +472,9 @@ def test_record_dry_round_seeds_from_template(tmp_path: Path) -> None:
     template = tmp_path / "template.md"
     template.write_text("## Session History\n\n## Other\n", encoding="utf-8")
     # No master yet → seeded from the pack template, then recorded.
-    engage._record_dry_round(eng, "run-001", explore, streak=2, template_master=template)
+    engage._record_dry_round(
+        eng, "run-001", explore, streak=2, template_master=template
+    )
     master = (eng / "master-report.md").read_text()
     assert "| run-001 |" in master
     assert " 2 |" in master  # two llm turns counted
@@ -441,7 +488,9 @@ def test_record_dry_round_noop_without_master_or_template(tmp_path: Path) -> Non
     eng.mkdir()
     explore = eng / "run-001-explore"
     explore.mkdir()
-    engage._record_dry_round(eng, "run-001", explore, streak=1, template_master=tmp_path / "missing.md")
+    engage._record_dry_round(
+        eng, "run-001", explore, streak=1, template_master=tmp_path / "missing.md"
+    )
     assert not (eng / "master-report.md").exists()
 
 
@@ -450,7 +499,9 @@ def test_record_dry_round_no_section(tmp_path: Path) -> None:
     eng.mkdir()
     explore = eng / "run-001-explore"
     explore.mkdir()
-    (eng / "master-report.md").write_text("# Report\n\n## Findings\n- x\n", encoding="utf-8")
+    (eng / "master-report.md").write_text(
+        "# Report\n\n## Findings\n- x\n", encoding="utf-8"
+    )
     before = (eng / "master-report.md").read_text()
     engage._record_dry_round(eng, "run-001", explore, streak=1)
     assert (eng / "master-report.md").read_text() == before
@@ -510,7 +561,7 @@ def test_context_exhausted(tmp_path: Path) -> None:
     assert engage._context_exhausted(rundir) is False
     (rundir / "audit.jsonl").write_text(
         '{"kind": "context_compaction_skip", "reason": "other"}\n'
-        'not-json\n'
+        "not-json\n"
         '{"kind": "context_compaction_skip", "reason": "no_summary_room"}\n',
         encoding="utf-8",
     )
@@ -543,7 +594,9 @@ def test_variant_image_ref() -> None:
         == "ghcr.io/THE-M0P/wowbagger-cloud"
     )
     # Custom image: naming scheme not assumed.
-    assert engage._variant_image_ref("myregistry/custom:1", "re") == "myregistry/custom:1"
+    assert (
+        engage._variant_image_ref("myregistry/custom:1", "re") == "myregistry/custom:1"
+    )
 
 
 def test_resolve_specialist_image(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -562,7 +615,10 @@ def test_resolve_specialist_image(monkeypatch: pytest.MonkeyPatch) -> None:
         == "ghcr.io/THE-M0P/wowbagger-re"
     )
     # Explicit full ref wins over the mapping.
-    assert engage._resolve_specialist_image("static", {"image": "custom/img:1"}, base) == "custom/img:1"
+    assert (
+        engage._resolve_specialist_image("static", {"image": "custom/img:1"}, base)
+        == "custom/img:1"
+    )
     # Key-mapped default variant.
     assert (
         engage._resolve_specialist_image("static", {}, base)
@@ -581,11 +637,13 @@ def test_docker_image_exists(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(engage.subprocess, "run", ok)
     assert engage._docker_image_exists("img") is True
+
     def bad(argv: list[str], **kw: Any) -> subprocess.CompletedProcess:
         return subprocess.CompletedProcess(argv, 1, stdout="", stderr="")
 
     monkeypatch.setattr(engage.subprocess, "run", bad)
     assert engage._docker_image_exists("img") is False
+
     def boom(argv: list[str], **kw: Any) -> subprocess.CompletedProcess:
         raise OSError("no docker")
 
@@ -638,14 +696,23 @@ def test_save_chain_state_merges_parallel_keys(tmp_path: Path) -> None:
 def test_make_specialist_pack(tmp_path: Path) -> None:
     base = tmp_path / "base"
     (base / "profiles" / "web").mkdir(parents=True)
-    (base / "profiles" / "web" / "explore.md").write_text("# web explore\n", encoding="utf-8")
-    (base / "profiles" / "web" / "audit.md").write_text("# web audit\n", encoding="utf-8")
+    (base / "profiles" / "web" / "explore.md").write_text(
+        "# web explore\n", encoding="utf-8"
+    )
+    (base / "profiles" / "web" / "audit.md").write_text(
+        "# web audit\n", encoding="utf-8"
+    )
     (base / "templates").mkdir()
     (base / "templates" / "master-report.md").write_text("# t\n", encoding="utf-8")
     pack = engage._make_specialist_pack(
-        base, "web", {"explorer": "profiles/web/explore.md", "auditor": "profiles/web/audit.md"}, tmp_path / "tmp"
+        base,
+        "web",
+        {"explorer": "profiles/web/explore.md", "auditor": "profiles/web/audit.md"},
+        tmp_path / "tmp",
     )
-    assert (pack / "profiles" / "engagement-explore.md").read_text() == "# web explore\n"
+    assert (
+        pack / "profiles" / "engagement-explore.md"
+    ).read_text() == "# web explore\n"
     assert (pack / "profiles" / "audit-verify.md").read_text() == "# web audit\n"
     assert (pack / "templates" / "master-report.md").read_text() == "# t\n"
 
@@ -664,8 +731,12 @@ def test_compute_coverage_gaps() -> None:
         "injection": {"covers": ["SQL injection"]},
         "done": {"covers": ["session fixation"]},
     }
-    report = "## Ruled Out\n\n- IDOR tested via curl\n- SQL injection covered by sqlmap\n"
-    gaps = engage._compute_coverage_gaps(report, manifest, ["authz", "injection", "done"])
+    report = (
+        "## Ruled Out\n\n- IDOR tested via curl\n- SQL injection covered by sqlmap\n"
+    )
+    gaps = engage._compute_coverage_gaps(
+        report, manifest, ["authz", "injection", "done"]
+    )
     # authz: IDOR ruled out, but "broken access control" still untested.
     assert gaps["authz"] == ["broken access control"]
     # injection fully covered; done has an untested cover.
@@ -674,7 +745,9 @@ def test_compute_coverage_gaps() -> None:
     # Word-level match: every significant word present counts as covered,
     # even when the full phrase is not contiguous.
     report2 = "## Ruled Out\n\n- access and control are broken here\n"
-    gaps2 = engage._compute_coverage_gaps(report2, {"authz": {"covers": ["broken access control"]}}, ["authz"])
+    gaps2 = engage._compute_coverage_gaps(
+        report2, {"authz": {"covers": ["broken access control"]}}, ["authz"]
+    )
     assert gaps2 == {}
 
 
@@ -725,7 +798,9 @@ def test_llm_post_json(monkeypatch: pytest.MonkeyPatch) -> None:
         return FakeLLMResp(json.dumps({"ok": True}).encode())
 
     monkeypatch.setattr(engage.urllib.request, "urlopen", fake_urlopen)
-    data = engage._llm_post_json("https://api.example.com/v1", b'{"x": 1}', {"Content-Type": "application/json"})
+    data = engage._llm_post_json(
+        "https://api.example.com/v1", b'{"x": 1}', {"Content-Type": "application/json"}
+    )
     assert data == {"ok": True}
     assert seen["url"] == "https://api.example.com/v1"
 
@@ -763,16 +838,28 @@ def test_llm_anthropic_and_openai_compat(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_coordinator_llm_raw_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
     # llm_api_base must be set explicitly: without it (and without an ambient
     # LLM_API_BASE) the claude-* name dispatches to a real Anthropic API call.
-    ns = argparse.Namespace(llm="claude-x", llm_api_base="http://fake:8080/v1", llm_api_key="k", coordinator_llm=None)
+    ns = argparse.Namespace(
+        llm="claude-x",
+        llm_api_base="http://fake:8080/v1",
+        llm_api_key="k",
+        coordinator_llm=None,
+    )
     with pytest.raises(EngageError, match="set --llm or --coordinator-llm"):
-        engage._coordinator_llm_raw("p", argparse.Namespace(llm=None, llm_api_base=None, llm_api_key=None, coordinator_llm=None))
+        engage._coordinator_llm_raw(
+            "p",
+            argparse.Namespace(
+                llm=None, llm_api_base=None, llm_api_key=None, coordinator_llm=None
+            ),
+        )
 
     # api_base routes through the OpenAI-compatible path.
     monkeypatch.setattr(engage, "_llm_openai_compat", lambda m, p, b, k: "via-base")
     assert engage._coordinator_llm_raw("p", ns) == "via-base"
 
     # Claude without any key (and no API base anywhere).
-    ns_noke = argparse.Namespace(llm="claude-x", llm_api_base=None, llm_api_key=None, coordinator_llm=None)
+    ns_noke = argparse.Namespace(
+        llm="claude-x", llm_api_base=None, llm_api_key=None, coordinator_llm=None
+    )
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("LLM_API_BASE", raising=False)
@@ -780,13 +867,20 @@ def test_coordinator_llm_raw_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
         engage._coordinator_llm_raw("p", ns_noke)
 
     # Non-Claude without a base.
-    ns_other = argparse.Namespace(llm="gpt-x", llm_api_base=None, llm_api_key="k", coordinator_llm=None)
+    ns_other = argparse.Namespace(
+        llm="gpt-x", llm_api_base=None, llm_api_key="k", coordinator_llm=None
+    )
     with pytest.raises(EngageError, match="--llm-api-base"):
         engage._coordinator_llm_raw("p", ns_other)
 
     # coordinator_llm overrides llm.
     monkeypatch.setattr(engage, "_llm_anthropic", lambda m, p, k: f"model={m}")
-    ns_override = argparse.Namespace(llm="claude-x", llm_api_base=None, llm_api_key="k", coordinator_llm="claude-coord")
+    ns_override = argparse.Namespace(
+        llm="claude-x",
+        llm_api_base=None,
+        llm_api_key="k",
+        coordinator_llm="claude-coord",
+    )
     assert engage._coordinator_llm_raw("p", ns_override) == "model=claude-coord"
 
     # LiteLLM-style provider-prefixed Claude id (the documented config.toml
@@ -797,11 +891,16 @@ def test_coordinator_llm_raw_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
         llm_api_key="k",
         coordinator_llm=None,
     )
-    assert engage._coordinator_llm_raw("p", ns_prefixed) == "model=claude-haiku-4-5-20251001"
+    assert (
+        engage._coordinator_llm_raw("p", ns_prefixed)
+        == "model=claude-haiku-4-5-20251001"
+    )
 
 
 def test_coordinator_call_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
-    ns = argparse.Namespace(llm="claude-x", llm_api_base=None, llm_api_key="k", coordinator_llm=None)
+    ns = argparse.Namespace(
+        llm="claude-x", llm_api_base=None, llm_api_key="k", coordinator_llm=None
+    )
     available = ["authz", "injection"]
     manifest = {"authz": {}, "injection": {}}
 
@@ -810,9 +909,18 @@ def test_coordinator_call_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
 
     # Reasoning-model think blocks are stripped before parsing — both the
     # curly-quote flavor (Qwen3) and the angle-bracket flavor.
-    monkeypatch.setattr(engage, "_coordinator_llm_raw", lambda p, a: "\u201cthink\u201d\nlong reasoning\n\u201c/think\u201d\ninjection\n")
+    monkeypatch.setattr(
+        engage,
+        "_coordinator_llm_raw",
+        lambda p,
+        a: "\u201cthink\u201d\nlong reasoning\n\u201c/think\u201d\ninjection\n",
+    )
     assert engage._coordinator_call("r", manifest, available, [], ns) == "injection"
-    monkeypatch.setattr(engage, "_coordinator_llm_raw", lambda p, a: "\u003cthink\nreasoning\n\u003c/think>authz\n")
+    monkeypatch.setattr(
+        engage,
+        "_coordinator_llm_raw",
+        lambda p, a: "\u003cthink\nreasoning\n\u003c/think>authz\n",
+    )
     assert engage._coordinator_call("r", manifest, available, [], ns) == "authz"
 
     # Unknown key collapses to done.
@@ -847,7 +955,9 @@ def test_coordinator_call_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
 def build_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     root = tmp_path / "repo"
     (root / "containers" / "base").mkdir(parents=True)
-    (root / "containers" / "base" / "Dockerfile").write_text("FROM python\n", encoding="utf-8")
+    (root / "containers" / "base" / "Dockerfile").write_text(
+        "FROM python\n", encoding="utf-8"
+    )
     for variant in ("re", "cloud", "browser", "protocol", "static"):
         d = root / "containers" / "variants" / variant
         d.mkdir(parents=True)
@@ -906,19 +1016,26 @@ def test_build_specific_specialists(build_env: dict[str, Any], capsys) -> None:
     assert "unknown specialist" in capsys.readouterr().out
 
 
-def test_build_pull_base_and_skip_present(build_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_build_pull_base_and_skip_present(
+    build_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Only the 're' variant (used by 'binary') is already present locally.
     monkeypatch.setattr(
         engage, "_docker_image_exists", lambda img: img == "ghcr.io/tester/wowbagger-re"
     )
-    assert engage.run_build(_build_args(pull_base=True, specialists=["binary", "cloud"])) == 0
+    assert (
+        engage.run_build(_build_args(pull_base=True, specialists=["binary", "cloud"]))
+        == 0
+    )
     assert build_env["pulls"] == ["ghcr.io/tester/wowbagger-base"]
     # base was pulled, not built; 're' skipped (present); 'cloud' built.
     assert "ghcr.io/tester/wowbagger-base" not in build_env["builds"]
     assert build_env["builds"] == ["ghcr.io/tester/wowbagger-cloud"]
 
 
-def test_build_failure_raises(build_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_build_failure_raises(
+    build_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     def failing_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
         if argv[:2] == ["docker", "build"]:
             return subprocess.CompletedProcess(argv, 9, stdout="", stderr="boom")
@@ -936,12 +1053,19 @@ def test_default_registry(monkeypatch: pytest.MonkeyPatch) -> None:
 
         return fake_run
 
-    monkeypatch.setattr(engage.subprocess, "run", make_fake("https://github.com/THE-M0P/wowbagger.git\n"))
+    monkeypatch.setattr(
+        engage.subprocess,
+        "run",
+        make_fake("https://github.com/THE-M0P/wowbagger.git\n"),
+    )
     assert engage._default_registry() == "ghcr.io/THE-M0P"
-    monkeypatch.setattr(engage.subprocess, "run", make_fake("git@github.com:THE-M0P/wowbagger.git\n"))
+    monkeypatch.setattr(
+        engage.subprocess, "run", make_fake("git@github.com:THE-M0P/wowbagger.git\n")
+    )
     assert engage._default_registry() == "ghcr.io/THE-M0P"
     monkeypatch.setattr(engage.subprocess, "run", make_fake(""))
     assert engage._default_registry() == "ghcr.io/THE-M0P"
+
     def boom(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
         raise OSError("no git")
 
@@ -956,7 +1080,19 @@ def test_default_registry(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_main_run_requires_codebase_for_whitebox(capsys) -> None:
     with pytest.raises(SystemExit) as excinfo:
-        engage.main(["run", "--mode", "whitebox", "--engagement", "chain-dir", "--target", "http://x", "--instructions", "instructions.md"])
+        engage.main(
+            [
+                "run",
+                "--mode",
+                "whitebox",
+                "--engagement",
+                "chain-dir",
+                "--target",
+                "http://x",
+                "--instructions",
+                "instructions.md",
+            ]
+        )
     assert excinfo.value.code == 2
     assert "--codebase" in capsys.readouterr().err
 
@@ -971,12 +1107,16 @@ def test_main_run_requires_target_and_instructions(capsys) -> None:
 
 def test_main_watch_dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, Any] = {}
-    monkeypatch.setattr(engage, "run_watch", lambda args: seen.update(args=vars(args)) or 7)
+    monkeypatch.setattr(
+        engage, "run_watch", lambda args: seen.update(args=vars(args)) or 7
+    )
     assert engage.main(["watch", str(tmp_path)]) == 7
     assert seen["args"]["engagement"] == tmp_path
 
 
-def test_main_smoke_and_build_error_mapping(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_main_smoke_and_build_error_mapping(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     def raise_err(args: Any) -> int:
         raise EngageError("kaboom")
 
@@ -1009,7 +1149,9 @@ def test_build_parser_subcommands() -> None:
     assert build.all is True
 
 
-def test_build_pull_base_failure(build_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_build_pull_base_failure(
+    build_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A failing `docker pull` aborts the build with an EngageError."""
     fixture_run = engage.subprocess.run
 
@@ -1017,6 +1159,7 @@ def test_build_pull_base_failure(build_env: dict[str, Any], monkeypatch: pytest.
         if argv[:2] == ["docker", "pull"]:
             return subprocess.CompletedProcess(argv, 1, stdout="", stderr="denied")
         return fixture_run(argv, **kwargs)
+
     monkeypatch.setattr(engage.subprocess, "run", failing_pull)
     with pytest.raises(engage.EngageError, match="docker pull failed"):
         engage.run_build(_build_args(pull_base=True))

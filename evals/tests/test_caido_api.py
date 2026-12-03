@@ -83,7 +83,10 @@ def test_build_raw_request_http_defaults(caido) -> None:
 
 def test_build_raw_request_https_and_port(caido) -> None:
     conn, raw = caido.build_raw_request(
-        method="POST", url="https://app.example.com:8443/x?q=1", headers={"A": "b"}, body="payload"
+        method="POST",
+        url="https://app.example.com:8443/x?q=1",
+        headers={"A": "b"},
+        body="payload",
     )
     assert conn.is_tls is True
     assert conn.port == 8443
@@ -153,11 +156,14 @@ def test_parse_raw_response_truncates_large_bodies(caido) -> None:
 
 
 def test_parse_raw_request(caido) -> None:
-    content = "POST /api/login?a=1 HTTP/1.1\nHost: app.example.com\nContent-Type: application/json\n\n{\"user\": \"x\"}"
+    content = 'POST /api/login?a=1 HTTP/1.1\nHost: app.example.com\nContent-Type: application/json\n\n{"user": "x"}'
     out = caido.parse_raw_request(content)
     assert out["method"] == "POST"
     assert out["url_path"] == "/api/login?a=1"
-    assert out["headers"] == {"Host": "app.example.com", "Content-Type": "application/json"}
+    assert out["headers"] == {
+        "Host": "app.example.com",
+        "Content-Type": "application/json",
+    }
     assert out["body"] == '{"user": "x"}'
 
 
@@ -185,7 +191,10 @@ class _Original:
 def test_full_url_from_components(caido) -> None:
     components = {"url_path": "/a/b", "headers": {}}
     orig = _Original("orig.example.com", False)
-    assert caido.full_url_from_components(orig, components, {}) == "http://orig.example.com/a/b"
+    assert (
+        caido.full_url_from_components(orig, components, {})
+        == "http://orig.example.com/a/b"
+    )
     # Host header wins over the connection host.
     components2 = {"url_path": "/a/b", "headers": {"Host": "override.example.com"}}
     assert (
@@ -209,7 +218,9 @@ def test_apply_modifications_params(caido) -> None:
         "body": "",
     }
     out = caido.apply_modifications(
-        components, {"params": {"q": "new", "existing": "changed"}}, "http://h/search?existing=old&keep=1"
+        components,
+        {"params": {"q": "new", "existing": "changed"}},
+        "http://h/search?existing=old&keep=1",
     )
     q = parse_qs(urlparse(out["url"]).query)
     assert q == {"existing": ["changed"], "keep": ["1"], "q": ["new"]}
@@ -226,7 +237,11 @@ def test_apply_modifications_headers_body_cookies(caido) -> None:
     }
     out = caido.apply_modifications(
         components,
-        {"headers": {"X-New": "n"}, "body": "new-body", "cookies": {"b": "3", "c": "4"}},
+        {
+            "headers": {"X-New": "n"},
+            "body": "new-body",
+            "cookies": {"b": "3", "c": "4"},
+        },
         "http://h/p",
     )
     assert out["headers"]["X-Old"] == "v"
@@ -239,7 +254,12 @@ def test_apply_modifications_headers_body_cookies(caido) -> None:
 def test_apply_modifications_none(caido) -> None:
     components = {"method": "GET", "url_path": "/x", "headers": {"H": "1"}, "body": "b"}
     out = caido.apply_modifications(components, {}, "http://h/x")
-    assert out == {"method": "GET", "url": "http://h/x", "headers": {"H": "1"}, "body": "b"}
+    assert out == {
+        "method": "GET",
+        "url": "http://h/x",
+        "headers": {"H": "1"},
+        "body": "b",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -365,8 +385,13 @@ class FakeListClient:
 def test_list_requests_with_client(caido) -> None:
     result = _run(
         caido.list_requests_with_client(
-            FakeListClient("R"), httpql_filter="host: x", first=5, after="cur",
-            sort_by="status_code", sort_order="asc", scope_id="s1",
+            FakeListClient("R"),
+            httpql_filter="host: x",
+            first=5,
+            after="cur",
+            sort_by="status_code",
+            sort_order="asc",
+            scope_id="s1",
         )
     )
     assert result == "R"
@@ -434,14 +459,24 @@ class _ReplayNS:
             else None
         )
         return type(
-            "Res", (), {"entry": type("E", (), {"response": resp})(), "status": "OK", "error": None}
+            "Res",
+            (),
+            {
+                "entry": type("E", (), {"response": resp})(),
+                "status": "OK",
+                "error": None,
+            },
         )()
 
 
 class FakeReplayClient:
     """Mimics the SDK surface repeat_request/replay_send_raw rely on."""
 
-    def __init__(self, response_raw: bytes | None = b"HTTP/1.1 200 OK\r\n\r\nok", sleep: float = 0.0) -> None:
+    def __init__(
+        self,
+        response_raw: bytes | None = b"HTTP/1.1 200 OK\r\n\r\nok",
+        sleep: float = 0.0,
+    ) -> None:
         self.response_raw = response_raw
         self.sleep = sleep
         self.sent: list[Any] = []
@@ -452,7 +487,9 @@ class FakeReplayClient:
 def test_repeat_request_end_to_end(caido) -> None:
     client = FakeReplayClient()
     caido._CLIENT_CACHE["default"] = client
-    out = _run(caido.repeat_request("r-1", modifications={"body": "x", "headers": {"H": "v"}}))
+    out = _run(
+        caido.repeat_request("r-1", modifications={"body": "x", "headers": {"H": "v"}})
+    )
     assert out["session_id"] == "sess-1"
     assert out["status"] == "OK"
     assert out["response_raw"] == b"HTTP/1.1 200 OK\r\n\r\nok"
@@ -481,7 +518,9 @@ def test_repeat_request_missing_request(caido) -> None:
 def test_replay_send_raw_timeout(caido, monkeypatch) -> None:
     monkeypatch.setattr(caido, "_REPLAY_SEND_TIMEOUT_SECONDS", 0.05)
     client = FakeReplayClient(sleep=0.2)
-    conn, raw = caido.build_raw_request(method="GET", url="http://h/p", headers={}, body="")
+    conn, raw = caido.build_raw_request(
+        method="GET", url="http://h/p", headers={}, body=""
+    )
     out = _run(caido.replay_send_raw(client, raw=raw, connection=conn))
     assert out["status"] == "ERROR"
     assert "did not complete within" in out["error"]
@@ -507,7 +546,9 @@ class _ScopeNS:
         return {"id": scope_id}
 
     async def create(self, options: Any) -> Any:
-        self._calls.append(("create", options.name, options.allowlist, options.denylist))
+        self._calls.append(
+            ("create", options.name, options.allowlist, options.denylist)
+        )
         return {"id": "new"}
 
     async def update(self, scope_id: str, options: Any) -> Any:
@@ -527,10 +568,16 @@ class FakeScopeClient:
 def test_scope_rules_dispatch(caido) -> None:
     client = FakeScopeClient()
     caido._CLIENT_CACHE["default"] = client
-    assert _run(caido.scope_rules("list", scope_id=None, scope_name=None)) == {"scopes": []}
+    assert _run(caido.scope_rules("list", scope_id=None, scope_name=None)) == {
+        "scopes": []
+    }
     assert _run(caido.scope_rules("get", scope_id="s1")) == {"id": "s1"}
-    assert _run(caido.scope_rules("create", scope_name="n", allowlist=["a"], denylist=None)) == {"id": "new"}
-    assert _run(caido.scope_rules("update", scope_id="s1", scope_name="n2")) == {"id": "s1"}
+    assert _run(
+        caido.scope_rules("create", scope_name="n", allowlist=["a"], denylist=None)
+    ) == {"id": "new"}
+    assert _run(caido.scope_rules("update", scope_id="s1", scope_name="n2")) == {
+        "id": "s1"
+    }
     assert _run(caido.scope_rules("delete", scope_id="s1")) == {"deleted": "s1"}
     assert client.calls[2] == ("create", "n", ["a"], [])
 
@@ -578,12 +625,23 @@ def test_list_sitemap_roots_and_pagination(caido) -> None:
             "label": f"host{i}.example.com",
             "hasDescendants": i % 2 == 0,
             "metadata": {"isTls": True, "port": 443},
-            "request": {"method": "GET", "path": f"/{i}", "response": {"statusCode": 200}},
+            "request": {
+                "method": "GET",
+                "path": f"/{i}",
+                "response": {"statusCode": 200},
+            },
         }
         for i in range(5)
     ]
     client = FakeGraphqlClient(
-        {"GetSitemapRoots": {"sitemapRootEntries": {"edges": [{"node": n} for n in nodes], "count": {"value": 5}}}}
+        {
+            "GetSitemapRoots": {
+                "sitemapRootEntries": {
+                    "edges": [{"node": n} for n in nodes],
+                    "count": {"value": 5},
+                }
+            }
+        }
     )
     out = _run(caido.list_sitemap_with_client(client, page=1, page_size=3))
     assert out["total_count"] == 5
@@ -607,7 +665,14 @@ def test_list_sitemap_descendants(caido) -> None:
             "GetSitemapDescendants": {
                 "sitemapDescendantEntries": {
                     "edges": [
-                        {"node": {"id": "c1", "kind": "PATH", "label": "/a", "hasDescendants": False}}
+                        {
+                            "node": {
+                                "id": "c1",
+                                "kind": "PATH",
+                                "label": "/a",
+                                "hasDescendants": False,
+                            }
+                        }
                     ],
                     "count": {"value": 1},
                 }
@@ -633,7 +698,13 @@ def test_view_sitemap_entry(caido) -> None:
         },
         "requests": {
             "edges": [
-                {"node": {"method": "POST", "path": "/admin", "response": {"statusCode": 200}}},
+                {
+                    "node": {
+                        "method": "POST",
+                        "path": "/admin",
+                        "response": {"statusCode": 200},
+                    }
+                },
                 {"node": {"method": None, "path": None, "response": {}}},
             ],
             "count": {"value": 2},
@@ -643,11 +714,17 @@ def test_view_sitemap_entry(caido) -> None:
     out = _run(caido.view_sitemap_entry_with_client(client, "e1"))
     assert out["success"] is True
     cleaned = out["entry"]
-    assert cleaned["request"]["response"] == {"status_code": 403, "length": 12, "roundtrip_ms": 33}
+    assert cleaned["request"]["response"] == {
+        "status_code": 403,
+        "length": 12,
+        "roundtrip_ms": 33,
+    }
     related = cleaned["related_requests"]
     assert related["total_count"] == 2
     # The empty node produced no summary and was filtered out.
-    assert related["requests"] == [{"method": "POST", "path": "/admin", "status_code": 200}]
+    assert related["requests"] == [
+        {"method": "POST", "path": "/admin", "status_code": 200}
+    ]
 
     missing = FakeGraphqlClient({"GetSitemapEntry": {"sitemapEntry": None}})
     out2 = _run(caido.view_sitemap_entry_with_client(missing, "gone"))
@@ -678,5 +755,11 @@ def test_public_api_surface(caido) -> None:
         "SortOrder",
     }
     assert set(caido.__all__) == expected
-    for name in expected - {"RequestPart", "ScopeAction", "SitemapDepth", "SortBy", "SortOrder"}:
+    for name in expected - {
+        "RequestPart",
+        "ScopeAction",
+        "SitemapDepth",
+        "SortBy",
+        "SortOrder",
+    }:
         assert callable(getattr(caido, name)), name

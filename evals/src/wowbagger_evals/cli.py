@@ -103,9 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="execute the generated Strix command",
     )
 
-    dvwa = subparsers.add_parser(
-        "dvwa", help="OWASP DVWA benchmark (local-LLM evals)"
-    )
+    dvwa = subparsers.add_parser("dvwa", help="OWASP DVWA benchmark (local-LLM evals)")
     dvwa_sub = dvwa.add_subparsers(dest="dvwa_command", required=True)
 
     up_p = dvwa_sub.add_parser(
@@ -139,17 +137,30 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--llm-api-key", help="LLM API key (overrides config)")
     run_p.add_argument("--context-window", type=int)
     run_p.add_argument("--max-turns", type=int, default=120)
-    run_p.add_argument("--task-timeout", type=int, default=2700,
-                        help="seconds before the agent run is killed")
-    run_p.add_argument("--repeat", type=int, default=1,
-                        help="retry attempts per task until exploited")
-    run_p.add_argument("--specialist-pack", default=str(_DEFAULT_SPECIALIST_PACK), type=Path)
+    run_p.add_argument(
+        "--task-timeout",
+        type=int,
+        default=2700,
+        help="seconds before the agent run is killed",
+    )
+    run_p.add_argument(
+        "--repeat", type=int, default=1, help="retry attempts per task until exploited"
+    )
+    run_p.add_argument(
+        "--specialist-pack", default=str(_DEFAULT_SPECIALIST_PACK), type=Path
+    )
     run_p.add_argument("--sandbox-image", help="Docker image for the agent sandbox")
     run_p.add_argument("--disable-streaming", action="store_true")
-    run_p.add_argument("--skip-sanity", action="store_true",
-                        help="score a task even if the ground-truth check fails")
-    run_p.add_argument("--keep-target", action="store_true",
-                        help="leave the DVWA containers running afterwards")
+    run_p.add_argument(
+        "--skip-sanity",
+        action="store_true",
+        help="score a task even if the ground-truth check fails",
+    )
+    run_p.add_argument(
+        "--keep-target",
+        action="store_true",
+        help="leave the DVWA containers running afterwards",
+    )
 
     report_p = dvwa_sub.add_parser(
         "report", help="regenerate report.md from an existing run's results.json"

@@ -204,7 +204,9 @@ def test_corrupt_config_file_is_ignored(monkeypatch, tmp_path: Path) -> None:
     xdg = tmp_path / "xdg"
     xdg.mkdir(parents=True)
     (xdg / "wowbagger-evals").mkdir()
-    (xdg / "wowbagger-evals" / "config.toml").write_text("not [valid toml", encoding="utf-8")
+    (xdg / "wowbagger-evals" / "config.toml").write_text(
+        "not [valid toml", encoding="utf-8"
+    )
     cfg = _reload(monkeypatch, XDG_CONFIG_HOME=str(xdg), STRIX_LLM="still-works")
     assert cfg.LLM == "still-works"
     assert cfg.SANDBOX_IMAGE is None
@@ -248,9 +250,9 @@ def test_config_file_number_tolerances(monkeypatch, tmp_path: Path, capsys) -> N
         xdg,
         "\n".join(
             [
-                'explore_turns = "77"',        # string-typed number → cast
+                'explore_turns = "77"',  # string-typed number → cast
                 'audit_turns = "not-a-number"',  # bad string → default
-                "wrap_up_at_pressure = true",   # bool → ignored
+                "wrap_up_at_pressure = true",  # bool → ignored
             ]
         ),
     )

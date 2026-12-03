@@ -66,9 +66,9 @@ def _graphql_url() -> str:
 
 
 def _login_as_guest() -> str:
-    body = json.dumps({"query": "mutation { loginAsGuest { token { accessToken } } }"}).encode(
-        "utf-8"
-    )
+    body = json.dumps(
+        {"query": "mutation { loginAsGuest { token { accessToken } } }"}
+    ).encode("utf-8")
     req = urllib.request.Request(  # noqa: S310
         _graphql_url(),
         data=body,
@@ -145,7 +145,9 @@ async def list_requests_with_client(
     if scope_id:
         builder = builder.scope(scope_id)
     target, field = _REQ_FIELD_MAP[sort_by]
-    builder = (builder.descending if sort_order == "desc" else builder.ascending)(target, field)
+    builder = (builder.descending if sort_order == "desc" else builder.ascending)(
+        target, field
+    )
     return await builder.execute()
 
 
@@ -202,7 +204,9 @@ def build_raw_request(
     # framing mechanisms from conflicting (RFC 7230 3.3.3: a leftover
     # Transfer-Encoding would make the target ignore Content-Length and try to
     # parse the body as chunked), so the replay is never desynced.
-    final_headers = {k: v for k, v in final_headers.items() if k.lower() not in _FRAMING_HEADERS}
+    final_headers = {
+        k: v for k, v in final_headers.items() if k.lower() not in _FRAMING_HEADERS
+    }
     if body:
         final_headers["Content-Length"] = str(len(body.encode("utf-8")))
 
@@ -275,7 +279,12 @@ def parse_raw_request(raw_content: str) -> dict[str, Any]:
             parsed_headers[key.strip()] = value.strip()
 
     body = "\n".join(lines[body_start:]).strip() if body_start < len(lines) else ""
-    return {"method": method, "url_path": url_path, "headers": parsed_headers, "body": body}
+    return {
+        "method": method,
+        "url_path": url_path,
+        "headers": parsed_headers,
+        "body": body,
+    }
 
 
 def full_url_from_components(
@@ -350,9 +359,7 @@ async def replay_send_raw(
 
     session = await client.replay.sessions.create(
         CreateReplaySessionOptions(
-            request_source=CreateReplaySessionFromRaw(
-                raw=raw, connection=connection
-            )
+            request_source=CreateReplaySessionFromRaw(raw=raw, connection=connection)
         )
     )
     try:
@@ -756,7 +763,9 @@ async def list_sitemap(
 
 
 async def view_sitemap_entry(entry_id: str) -> dict[str, Any]:
-    return await call_with_client(lambda client: view_sitemap_entry_with_client(client, entry_id))
+    return await call_with_client(
+        lambda client: view_sitemap_entry_with_client(client, entry_id)
+    )
 
 
 __all__ = [

@@ -1,0 +1,235 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      push:
+        description: 'Push images to GHCR'
+        type: boolean
+        default: true
+
+# One in-flight run per ref; a newer push supersedes the older one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  # Registry refs must be lowercase; github.repository_owner keeps its
+  # case (THE-M0P).
+  OWNER: ${{ github.repository_owner }}
+
+jobs:
+  # ==================================================================
+  # Fast gates — no Docker needed.
+  # ==================================================================
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+
+      # The ruff config lives in runtime/pyproject.toml; ruff discovers
+      # it per file. evals/ and root-level scripts fall back to defaults.
+      - name: ruff check
+        run: uvx ruff@0.11.13 check .
+
+      - name: ruff format
+        run: uvx ruff@0.11.13 format --check .
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+
+      # Pinned to 3.13: requires-python is >=3.12, and fastuuid (via
+      # litellm) has no wheel for 3.15, so a newer interpreter falls
+      # back to a PyO3 source build that fails.
+      - name: Test runtime (strix-agent fork)
+        run: |
+          cd runtime
+          uv sync --python 3.13
+          uv run pytest -q
+
+      - name: Test evals
+        run: |
+          cd evals
+          uv sync --python 3.13 --extra test
+          uv run pytest -q
+
+  # ==================================================================
+  # Images — base first, then the five thin variants in parallel
+  # (each pulls the base from GHCR, so build-base must push it first).
+  # ==================================================================
+  build-base:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      # `github.event_name` / `github.event.inputs.*` are user-influenced, so
+      # they go through env vars rather than direct template expansion in run:
+      # scripts (zizmor template-injection / Semgrep run-shell-injection).
+      - name: Compute push flag
+        id: pushflag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_INPUT: ${{ github.event.inputs.push }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ] \
+             && [ "$PUSH_INPUT" != "false" ]; then
+            echo "value=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compute lowercase owner
+        id: ownerlc
+        run: echo "value=${OWNER,,}" >> "$GITHUB_OUTPUT"
+
+      # 81 cols: pinned SHA exceeds the 80-col limit (zizmor unpinned-uses)
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+
+      - name: Log in to GHCR
+        if: ${{ steps.pushflag.outputs.value == 'true' }}
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051
+        with:
+          images: ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-base
+          tags: |
+            type=ref,event=branch
+            type=ref,event=tag
+            type=sha,prefix=sha-,format=short
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build base image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          file: containers/base/Dockerfile
+          push: ${{ steps.pushflag.outputs.value == 'true' }}
+          # Also load into the local daemon so the legacy re-tag step can use
+          # plain docker tag/push (single-platform matrix, so load is allowed).
+          load: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          platforms: linux/amd64
+
+      # Also publish the base under the legacy `wowbagger` name (same layers,
+      # second tag only — no rebuild).
+      - name: Tag base as legacy wowbagger
+        if: ${{ steps.pushflag.outputs.value == 'true' }}
+        shell: bash
+        env:
+          META_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -eu
+          for tag in $META_TAGS; do
+            # Tag part = after the last colon (the base image is named
+            # wowbagger-base, so stripping to the last slash would keep the
+            # image name and produce an invalid ref like wowbagger:base:main).
+            short="${tag##*:}"
+            # GHCR repo names must be lowercase; github.repository_owner keeps
+            # its case (THE-M0P), so fold it.
+            legacy="ghcr.io/${OWNER,,}/wowbagger:${short#sha-}"
+            # Image is loaded into the local daemon (load: true above).
+            docker tag "$tag" "$legacy"
+            docker push "$legacy"
+          done
+
+      # Gate on CRITICAL only: a tool-heavy pentest image will always carry
+      # HIGHs in its dependencies; a newly published CRITICAL is what should
+      # block a release (the brotli class of bug).
+      - name: Scan base image (trivy, CRITICAL)
+        if: ${{ steps.pushflag.outputs.value == 'true' }}
+        run: |
+          set -eu
+          IMG=$(docker images --format '{{.Repository}}:{{.Tag}}' \
+                | grep '^ghcr.io/the-m0p/wowbagger-base:' | head -1)
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasecurity/trivy:0.76.2 image \
+            --severity CRITICAL --exit-code 1 --no-progress "$IMG"
+
+  build-variant:
+    needs: build-base
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [re, cloud, browser, protocol, static]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Compute push flag
+        id: pushflag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_INPUT: ${{ github.event.inputs.push }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ] \
+             && [ "$PUSH_INPUT" != "false" ]; then
+            echo "value=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compute lowercase owner
+        id: ownerlc
+        run: echo "value=${OWNER,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+
+      - name: Log in to GHCR
+        if: ${{ steps.pushflag.outputs.value == 'true' }}
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Thin variant layer on top of the freshly pushed base (pulled from
+      # GHCR by the build-arg, not from the local daemon).
+      - name: Build and push ${{ matrix.variant }}
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          file: containers/variants/${{ matrix.variant }}/Dockerfile
+          push: ${{ steps.pushflag.outputs.value == 'true' }}
+          build-args: |
+            BASE_IMAGE=ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-base
+          tags: |
+            ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-${{ matrix.variant }}:latest
+            ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-${{ matrix.variant }}:sha-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          platforms: linux/amd64

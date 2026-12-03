@@ -84,17 +84,31 @@ def env(tmp_path: Path):
     }
 
 
-def _run(env: dict, capsys, rounds: int = 3, stop_on_dry: int = 2, extra: list[str] | None = None) -> int:
+def _run(
+    env: dict,
+    capsys,
+    rounds: int = 3,
+    stop_on_dry: int = 2,
+    extra: list[str] | None = None,
+) -> int:
     cmd = [
         "run",
-        "--mode", "target",
-        "--target", "http://example.com",
-        "--instructions", str(env["instructions"]),
-        "--engagement", str(env["engagement"]),
-        "--specialist-pack", str(env["pack"]),
-        "--strix", str(env["fake"]),
-        "--rounds", str(rounds),
-        "--stop-on-dry-runs", str(stop_on_dry),
+        "--mode",
+        "target",
+        "--target",
+        "http://example.com",
+        "--instructions",
+        str(env["instructions"]),
+        "--engagement",
+        str(env["engagement"]),
+        "--specialist-pack",
+        str(env["pack"]),
+        "--strix",
+        str(env["fake"]),
+        "--rounds",
+        str(rounds),
+        "--stop-on-dry-runs",
+        str(stop_on_dry),
         "--no-notify",
     ]
     if extra:
@@ -106,16 +120,21 @@ def _run(env: dict, capsys, rounds: int = 3, stop_on_dry: int = 2, extra: list[s
 
 def _write_manifest(run_dir: Path, status: str, audit_mode: bool = False) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / "manifest.json").write_text(json.dumps({
-        "status": status,
-        "audit_mode": audit_mode,
-        "staged_engagement_dir": str(run_dir / "workspace" / "engagement"),
-    }))
+    (run_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "status": status,
+                "audit_mode": audit_mode,
+                "staged_engagement_dir": str(run_dir / "workspace" / "engagement"),
+            }
+        )
+    )
 
 
 # ---------------------------------------------------------------------------
 # run --resume
 # ---------------------------------------------------------------------------
+
 
 def test_resume_retries_failed_audit(env, capsys, monkeypatch):
     """Explore completed but audit failed → --resume runs the audit, not a new explore."""
@@ -124,11 +143,18 @@ def test_resume_retries_failed_audit(env, capsys, monkeypatch):
     _write_manifest(eng / "run-001-explore", "completed", audit_mode=False)
     _write_manifest(eng / "run-001-audit", "failed", audit_mode=True)
     # Pre-seed the dry-streak state as a prior chain would have left it.
-    (eng / "chain-state.json").write_text(json.dumps({
-        "exhausted": [], "current": None, "rounds_by_specialist": {},
-        "started_at": "x", "updated_at": "x",
-        "run_chains": {"default": {"completed_rounds": 0, "dry_streak": 0}},
-    }))
+    (eng / "chain-state.json").write_text(
+        json.dumps(
+            {
+                "exhausted": [],
+                "current": None,
+                "rounds_by_specialist": {},
+                "started_at": "x",
+                "updated_at": "x",
+                "run_chains": {"default": {"completed_rounds": 0, "dry_streak": 0}},
+            }
+        )
+    )
 
     torn_down: list[str] = []
     monkeypatch.setattr(engage, "_reap_stale_sandbox", lambda k, t, *a: None)
@@ -142,7 +168,10 @@ def test_resume_retries_failed_audit(env, capsys, monkeypatch):
     # The retry reused run-001's label (its stale failed dir was cleared and
     # re-run), then round 2 got a fresh explore+audit pair.
     assert (eng / "run-001-audit").is_dir()
-    assert json.loads((eng / "run-001-audit" / "manifest.json").read_text())["status"] == "completed"
+    assert (
+        json.loads((eng / "run-001-audit" / "manifest.json").read_text())["status"]
+        == "completed"
+    )
     assert (eng / "run-002-explore").is_dir()
     assert (eng / "run-002-audit").is_dir()
     assert torn_down == [engage._session_key_for(eng)]
@@ -157,11 +186,18 @@ def test_resume_restores_dry_streak_and_round_offset(env, capsys, monkeypatch):
     """A resumed chain keeps counting from where the previous one stopped."""
     eng = env["engagement"]
     eng.mkdir(parents=True)
-    (eng / "chain-state.json").write_text(json.dumps({
-        "exhausted": [], "current": None, "rounds_by_specialist": {},
-        "started_at": "x", "updated_at": "x",
-        "run_chains": {"default": {"completed_rounds": 1, "dry_streak": 1}},
-    }))
+    (eng / "chain-state.json").write_text(
+        json.dumps(
+            {
+                "exhausted": [],
+                "current": None,
+                "rounds_by_specialist": {},
+                "started_at": "x",
+                "updated_at": "x",
+                "run_chains": {"default": {"completed_rounds": 1, "dry_streak": 1}},
+            }
+        )
+    )
     monkeypatch.setattr(engage, "_reap_stale_sandbox", lambda k, t, *a: None)
     monkeypatch.setattr(engage, "_teardown_sandbox", lambda k, *a: None)
 
@@ -179,11 +215,18 @@ def test_resume_nothing_to_do(env, capsys, monkeypatch):
     """All recorded rounds already complete → resume exits without running anything."""
     eng = env["engagement"]
     eng.mkdir(parents=True)
-    (eng / "chain-state.json").write_text(json.dumps({
-        "exhausted": [], "current": None, "rounds_by_specialist": {},
-        "started_at": "x", "updated_at": "x",
-        "run_chains": {"default": {"completed_rounds": 2, "dry_streak": 0}},
-    }))
+    (eng / "chain-state.json").write_text(
+        json.dumps(
+            {
+                "exhausted": [],
+                "current": None,
+                "rounds_by_specialist": {},
+                "started_at": "x",
+                "updated_at": "x",
+                "run_chains": {"default": {"completed_rounds": 2, "dry_streak": 0}},
+            }
+        )
+    )
     monkeypatch.setattr(engage, "_reap_stale_sandbox", lambda k, t, *a: None)
     monkeypatch.setattr(engage, "_teardown_sandbox", lambda k, *a: None)
 
@@ -198,11 +241,18 @@ def test_fresh_run_ignores_prior_state(env, capsys, monkeypatch):
     """Without --resume a prior chain's state doesn't offset the new chain."""
     eng = env["engagement"]
     eng.mkdir(parents=True)
-    (eng / "chain-state.json").write_text(json.dumps({
-        "exhausted": [], "current": None, "rounds_by_specialist": {},
-        "started_at": "x", "updated_at": "x",
-        "run_chains": {"default": {"completed_rounds": 5, "dry_streak": 2}},
-    }))
+    (eng / "chain-state.json").write_text(
+        json.dumps(
+            {
+                "exhausted": [],
+                "current": None,
+                "rounds_by_specialist": {},
+                "started_at": "x",
+                "updated_at": "x",
+                "run_chains": {"default": {"completed_rounds": 5, "dry_streak": 2}},
+            }
+        )
+    )
     monkeypatch.setattr(engage, "_reap_stale_sandbox", lambda k, t, *a: None)
     monkeypatch.setattr(engage, "_teardown_sandbox", lambda k, *a: None)
 
@@ -235,49 +285,68 @@ def test_latest_incomplete_audit_detection(tmp_path):
 # Caido request-log export
 # ---------------------------------------------------------------------------
 
+
 def _caido_graphql_response(kind: str) -> dict:
     if kind == "login":
         return {"data": {"loginAsGuest": {"token": {"accessToken": "tok-123"}}}}
     if kind == "projects":
-        return {"data": {"projects": [
-            {"id": "p-old", "name": "other", "createdAt": "2026-01-01T00:00:00Z"},
-            {"id": "p-sandbox", "name": "sandbox", "createdAt": "2026-02-01T00:00:00Z"},
-        ]}}
-    return {"data": {"requests": {
-        "edges": [{
-            "cursor": "c1",
-            "node": {
-                "id": "r1",
-                "host": "app.example.com",
-                "port": 443,
-                "method": "POST",
-                "path": "/api/login",
-                "query": "a=1&b=2",
-                "isTls": True,
-                "createdAt": "2026-02-02T10:00:00Z",
-                "raw": (
-                    "POST /api/login?a=1&b=2 HTTP/1.1\r\n"
-                    "Host: app.example.com\r\n"
-                    "Content-Type: application/json\r\n"
-                    "\r\n"
-                    '{"user":"admin","pass":"x"}'
-                ),
-                "response": {
-                    "statusCode": 200,
-                    "roundtripTime": 42,
-                    "length": 15,
-                    "createdAt": "2026-02-02T10:00:01Z",
-                    "raw": (
-                        "HTTP/1.1 200 OK\r\n"
-                        "Content-Type: application/json\r\n"
-                        "\r\n"
-                        '{"ok":true,"id":9}'
-                    ),
-                },
-            },
-        }],
-        "pageInfo": {"hasNextPage": False, "endCursor": "c1"},
-    }}}
+        return {
+            "data": {
+                "projects": [
+                    {
+                        "id": "p-old",
+                        "name": "other",
+                        "createdAt": "2026-01-01T00:00:00Z",
+                    },
+                    {
+                        "id": "p-sandbox",
+                        "name": "sandbox",
+                        "createdAt": "2026-02-01T00:00:00Z",
+                    },
+                ]
+            }
+        }
+    return {
+        "data": {
+            "requests": {
+                "edges": [
+                    {
+                        "cursor": "c1",
+                        "node": {
+                            "id": "r1",
+                            "host": "app.example.com",
+                            "port": 443,
+                            "method": "POST",
+                            "path": "/api/login",
+                            "query": "a=1&b=2",
+                            "isTls": True,
+                            "createdAt": "2026-02-02T10:00:00Z",
+                            "raw": (
+                                "POST /api/login?a=1&b=2 HTTP/1.1\r\n"
+                                "Host: app.example.com\r\n"
+                                "Content-Type: application/json\r\n"
+                                "\r\n"
+                                '{"user":"admin","pass":"x"}'
+                            ),
+                            "response": {
+                                "statusCode": 200,
+                                "roundtripTime": 42,
+                                "length": 15,
+                                "createdAt": "2026-02-02T10:00:01Z",
+                                "raw": (
+                                    "HTTP/1.1 200 OK\r\n"
+                                    "Content-Type: application/json\r\n"
+                                    "\r\n"
+                                    '{"ok":true,"id":9}'
+                                ),
+                            },
+                        },
+                    }
+                ],
+                "pageInfo": {"hasNextPage": False, "endCursor": "c1"},
+            }
+        }
+    }
 
 
 def test_caido_export_writes_har(tmp_path, monkeypatch):
@@ -319,7 +388,9 @@ def test_caido_export_writes_har(tmp_path, monkeypatch):
     e = entries[0]
     assert e["request"]["url"] == "https://app.example.com/api/login?a=1&b=2"
     assert e["request"]["method"] == "POST"
-    assert {"name": "Content-Type", "value": "application/json"} in e["request"]["headers"]
+    assert {"name": "Content-Type", "value": "application/json"} in e["request"][
+        "headers"
+    ]
     assert e["request"]["postData"]["text"] == '{"user":"admin","pass":"x"}'
     assert e["response"]["status"] == 200
     assert e["response"]["content"]["text"] == '{"ok":true,"id":9}'
@@ -333,11 +404,14 @@ def test_caido_export_writes_har(tmp_path, monkeypatch):
 
 def test_caido_export_tolerates_failure(tmp_path, monkeypatch):
     """A dead Caido instance must never block a teardown."""
+
     def fake_docker(argv: list[str], **kwargs):
         if argv[:2] == ["docker", "ps"]:
             return subprocess.CompletedProcess(argv, 0, stdout="cid-abc\n", stderr="")
         if argv[:2] == ["docker", "exec"]:
-            return subprocess.CompletedProcess(argv, 7, stdout=b"", stderr=b"connection refused")
+            return subprocess.CompletedProcess(
+                argv, 7, stdout=b"", stderr=b"connection refused"
+            )
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     monkeypatch.setattr(engage.subprocess, "run", fake_docker)
@@ -353,8 +427,10 @@ def test_caido_export_disabled_via_env(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setenv("STRIX_CAIDO_EXPORT", "0")
     monkeypatch.setattr(
-        engage.subprocess, "run",
-        lambda argv, **kw: seen.append(list(argv)) or subprocess.CompletedProcess(argv, 0, stdout="", stderr=""),
+        engage.subprocess,
+        "run",
+        lambda argv, **kw: seen.append(list(argv))
+        or subprocess.CompletedProcess(argv, 0, stdout="", stderr=""),
     )
     engage._export_caido_logs("wb-testkey", tmp_path)
     assert seen == []
@@ -375,6 +451,7 @@ def test_parse_raw_http():
 # ---------------------------------------------------------------------------
 # Speculative pre-warm
 # ---------------------------------------------------------------------------
+
 
 def test_prewarm_stages_while_audit_tail_runs(env, monkeypatch):
     """The pre-warm thread stages the next workspace as soon as the current
@@ -455,7 +532,9 @@ def test_stage_live_workspace_respects_generation(env):
     staged = eng / "live" / "engagement"
 
     # First stage normally (no expectation).
-    assert engage._stage_live_workspace(eng, staged, env["pack"], audit_mode=False) is True
+    assert (
+        engage._stage_live_workspace(eng, staged, env["pack"], audit_mode=False) is True
+    )
     gen = engage._read_stage_gen(staged)
 
     # The run stages inline → bumps the generation.
@@ -463,15 +542,25 @@ def test_stage_live_workspace_respects_generation(env):
     master_before = (staged / "master-report.md").read_text()
 
     # A pre-warm expecting the old generation must skip the wipe.
-    assert engage._stage_live_workspace(
-        eng, staged, env["pack"], audit_mode=False, expected_gen=gen
-    ) is False
+    assert (
+        engage._stage_live_workspace(
+            eng, staged, env["pack"], audit_mode=False, expected_gen=gen
+        )
+        is False
+    )
     assert (staged / "master-report.md").read_text() == master_before
 
     # A matching generation still stages.
-    assert engage._stage_live_workspace(
-        eng, staged, env["pack"], audit_mode=False, expected_gen=engage._read_stage_gen(staged)
-    ) is True
+    assert (
+        engage._stage_live_workspace(
+            eng,
+            staged,
+            env["pack"],
+            audit_mode=False,
+            expected_gen=engage._read_stage_gen(staged),
+        )
+        is True
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -524,31 +613,36 @@ def test_merge_appends_at_end_from_both_sides():
 # Parallel specialist batches
 # ---------------------------------------------------------------------------
 
+
 def test_parallel_batch_runs_concurrently(env, capsys, monkeypatch):
     """With --parallel 2 the coordinator's batch runs in overlapping threads,
     each with its own session-key suffix and namespaced live dir."""
     # Minimal multi-specialist pack.
     pack = env["pack"]
-    (pack / "specialists.json").write_text(json.dumps({
-        "alpha": {
-            "description": "first",
-            "explorer": "profiles/engagement-explore.md",
-            "auditor": "profiles/audit-verify.md",
-            "covers": ["surface a"],
-        },
-        "beta": {
-            "description": "second",
-            "explorer": "profiles/engagement-explore.md",
-            "auditor": "profiles/audit-verify.md",
-            "covers": ["surface b"],
-        },
-        "gamma": {
-            "description": "third",
-            "explorer": "profiles/engagement-explore.md",
-            "auditor": "profiles/audit-verify.md",
-            "covers": ["surface c"],
-        },
-    }))
+    (pack / "specialists.json").write_text(
+        json.dumps(
+            {
+                "alpha": {
+                    "description": "first",
+                    "explorer": "profiles/engagement-explore.md",
+                    "auditor": "profiles/audit-verify.md",
+                    "covers": ["surface a"],
+                },
+                "beta": {
+                    "description": "second",
+                    "explorer": "profiles/engagement-explore.md",
+                    "auditor": "profiles/audit-verify.md",
+                    "covers": ["surface b"],
+                },
+                "gamma": {
+                    "description": "third",
+                    "explorer": "profiles/engagement-explore.md",
+                    "auditor": "profiles/audit-verify.md",
+                    "covers": ["surface c"],
+                },
+            }
+        )
+    )
 
     overlaps: list[tuple[str, float, float]] = []
     original_run_chain = engage.run_chain
@@ -572,22 +666,32 @@ def test_parallel_batch_runs_concurrently(env, capsys, monkeypatch):
 
     monkeypatch.setattr(engage, "run_chain", spy_run_chain)
     monkeypatch.setattr(
-        engage, "_coordinator_batch_call",
+        engage,
+        "_coordinator_batch_call",
         lambda *a, limit, **k: ["alpha", "beta"] if limit > 1 else ["done"],
     )
 
     parser = engage.build_parser()
-    args = parser.parse_args([
-        "orchestrate",
-        "--mode", "target",
-        "--target", "http://example.com",
-        "--instructions", str(env["instructions"]),
-        "--engagement", str(env["engagement"]),
-        "--specialist-pack", str(pack),
-        "--strix", str(env["fake"]),
-        "--parallel", "2",
-        "--no-notify",
-    ])
+    args = parser.parse_args(
+        [
+            "orchestrate",
+            "--mode",
+            "target",
+            "--target",
+            "http://example.com",
+            "--instructions",
+            str(env["instructions"]),
+            "--engagement",
+            str(env["engagement"]),
+            "--specialist-pack",
+            str(pack),
+            "--strix",
+            str(env["fake"]),
+            "--parallel",
+            "2",
+            "--no-notify",
+        ]
+    )
     rc = engage.run_orchestrate(args)
     out = capsys.readouterr().out
     assert rc == 0
@@ -627,29 +731,36 @@ def test_coordinator_batch_prompt_and_parsing(monkeypatch):
         return "\u003cthink\nreasoning\n\u003c/think>authz\ninjection\nzzz\n"
 
     monkeypatch.setattr(engage, "_coordinator_llm_raw", fake_llm)
-    ns = argparse.Namespace(llm="test-model", llm_api_base=None, llm_api_key=None, coordinator_llm=None)
+    ns = argparse.Namespace(
+        llm="test-model", llm_api_base=None, llm_api_key=None, coordinator_llm=None
+    )
     batch = engage._coordinator_batch_call(
-        "(no findings yet)", {"a": {}, "b": {}, "authz": {}, "injection": {}},
-        ["a", "b", "authz", "injection"], [], ns, limit=3,
+        "(no findings yet)",
+        {"a": {}, "b": {}, "authz": {}, "injection": {}},
+        ["a", "b", "authz", "injection"],
+        [],
+        ns,
+        limit=3,
     )
     assert batch == ["authz", "injection"]
 
     # 'done' alone collapses to done.
     monkeypatch.setattr(engage, "_coordinator_llm_raw", lambda p, a: "done")
-    assert engage._coordinator_batch_call(
-        "r", {"a": {}}, ["a"], [], ns, limit=2
-    ) == ["done"]
+    assert engage._coordinator_batch_call("r", {"a": {}}, ["a"], [], ns, limit=2) == [
+        "done"
+    ]
 
     # Garbage collapses to done rather than crashing.
     monkeypatch.setattr(engage, "_coordinator_llm_raw", lambda p, a: "not-a-specialist")
-    assert engage._coordinator_batch_call(
-        "r", {"a": {}}, ["a"], [], ns, limit=2
-    ) == ["done"]
+    assert engage._coordinator_batch_call("r", {"a": {}}, ["a"], [], ns, limit=2) == [
+        "done"
+    ]
 
 
 # ---------------------------------------------------------------------------
 # watch phase timing
 # ---------------------------------------------------------------------------
+
 
 def test_phase_timing_extraction(tmp_path):
     run_dir = tmp_path / "run-001-explore"
@@ -703,6 +814,7 @@ def test_phase_timing_absent_log(tmp_path):
 # ---------------------------------------------------------------------------
 # BountyBench session-key wiring
 # ---------------------------------------------------------------------------
+
 
 def test_bountybench_plan_carries_session_key(env, monkeypatch):
     """Engagement-mode benchmark plans get the persistent-sandbox env so the
