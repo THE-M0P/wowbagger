@@ -99,7 +99,9 @@ jobs:
             # wowbagger-base, so stripping to the last slash would keep the
             # image name and produce an invalid ref like wowbagger:base:main).
             short="${tag##*:}"
-            legacy="ghcr.io/${OWNER}/wowbagger:${short#sha-}"
+            # GHCR repo names must be lowercase; github.repository_owner keeps
+            # its case (THE-M0P), so fold it.
+            legacy="ghcr.io/${OWNER,,}/wowbagger:${short#sha-}"
             docker tag "$tag" "$legacy"
             docker push "$legacy"
           done
