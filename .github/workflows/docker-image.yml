@@ -79,6 +79,9 @@ jobs:
           context: .
           file: containers/base/Dockerfile
           push: ${{ steps.pushflag.outputs.value == 'true' }}
+          # Also load into the local daemon so the legacy re-tag step can use
+          # plain docker tag/push (single-platform matrix, so load is allowed).
+          load: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
@@ -102,10 +105,9 @@ jobs:
             # GHCR repo names must be lowercase; github.repository_owner keeps
             # its case (THE-M0P), so fold it.
             legacy="ghcr.io/${OWNER,,}/wowbagger:${short#sha-}"
-            # The base was pushed straight from the buildx builder to the
-            # registry (never loaded into the local daemon), so tag the remote
-            # manifest instead of using daemon-side docker tag/push.
-            docker buildx imagetools tag "$tag" "$legacy"
+            # Image is loaded into the local daemon (load: true above).
+            docker tag "$tag" "$legacy"
+            docker push "$legacy"
           done
 
       # Thin variant layers on top of the freshly built base. Each is a small
