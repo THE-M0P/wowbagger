@@ -128,3 +128,25 @@ def test_disabling_strict_leaves_shared_tools_untouched() -> None:
     agent = factory.build_strix_agent(is_root=True)
 
     assert any(t.strict_json_schema for t in agent.tools if isinstance(t, FunctionTool))
+
+
+def test_proxy_tools_can_be_turned_off() -> None:
+    proxy = {
+        "list_requests",
+        "view_request",
+        "repeat_request",
+        "list_sitemap",
+        "view_sitemap_entry",
+        "scope_rules",
+    }
+    for is_root in (True, False):
+        on = factory.build_strix_agent(is_root=is_root)
+        off = factory.build_strix_agent(is_root=is_root, proxy_tools=False)
+        assert proxy <= {t.name for t in on.tools}
+        assert not proxy & {t.name for t in off.tools}
+        assert isinstance(on.instructions, str)
+        assert isinstance(off.instructions, str)
+        sections = ("PROXY & INTERCEPTION", "CAIDO PROXY ERROR PAGES")
+        assert all(section in on.instructions for section in sections)
+        assert not any(section in off.instructions for section in sections)
+        assert "PROGRAMMING:" in off.instructions

@@ -17,6 +17,10 @@ if [ -n "${STRIX_HOST_UID:-}" ] && [ "${STRIX_HOST_UID}" != "0" ] && [ "${STRIX_
   ' "$0" "$(id -u)" "$(id -g)" "$PATH" "$@"
 fi
 
+if [ "${STRIX_DISABLE_PROXY:-}" = "1" ]; then
+  echo "Proxy disabled — skipping Caido and proxy configuration."
+else
+
 CAIDO_PORT=48080
 CAIDO_LOG="/tmp/caido_startup.log"
 
@@ -114,6 +118,8 @@ echo ". /etc/profile.d/proxy.sh" >> ~/.zshrc
 . /etc/profile.d/proxy.sh
 
 echo "✅ System-wide proxy configuration complete"
+
+fi
 
 # The browser NSS trust DB is baked into the image at build time (the CA never
 # changes after build), so no per-start certutil work is needed here.

@@ -135,6 +135,8 @@ def _compose_root_instructions_override(
     is_whitebox: bool,
     is_diff_scoped: bool,
     interactive: bool,
+    parallel_tool_calls: bool,
+    proxy_tools: bool,
     system_prompt_context: dict[str, Any],
 ) -> str | None:
     compact_prompt_file = os.environ.get(_COMPACT_ROOT_PROMPT_FILE_ENV, "").strip()
@@ -156,6 +158,8 @@ def _compose_root_instructions_override(
         is_root=True,
         is_diff_scoped=is_diff_scoped,
         interactive=interactive,
+        parallel_tool_calls=parallel_tool_calls,
+        proxy_tools=proxy_tools,
         system_prompt_context=system_prompt_context,
     )
     return (
@@ -270,6 +274,7 @@ async def run_strix_scan(
     root_instructions_override: str | None = None,
     extra_system_prompt_context: dict[str, Any] | None = None,
     status_sink: StatusSink | None = None,
+    proxy: bool = True,
 ) -> RunResultBase | None:
     """Run or resume one Strix scan against a sandbox.
 
@@ -394,6 +399,7 @@ async def run_strix_scan(
         local_sources=local_sources or [],
         extra_files=extra_files,
         status_sink=status_sink,
+        proxy=proxy,
     )
     report("Waiting for the first model response")
     logger.info("Sandbox ready for scan %s", scan_id)
@@ -427,6 +433,7 @@ async def run_strix_scan(
             settings.llm.reasoning_effort,
             model_name=resolved_model,
             force_required_tool_choice=settings.llm.force_required_tool_choice,
+            parallel_tool_calls=settings.llm.parallel_tool_calls,
             request_timeout=settings.llm.timeout,
             prompt_cache=settings.llm.prompt_cache,
             extra_headers=settings.llm.extra_headers,
@@ -461,6 +468,8 @@ async def run_strix_scan(
             is_whitebox=is_whitebox,
             is_diff_scoped=is_diff_scoped,
             interactive=interactive,
+            parallel_tool_calls=settings.llm.parallel_tool_calls,
+            proxy_tools=proxy,
             system_prompt_context=root_context,
         )
 
@@ -493,6 +502,8 @@ async def run_strix_scan(
             is_whitebox=is_whitebox,
             is_diff_scoped=is_diff_scoped,
             interactive=interactive,
+            parallel_tool_calls=settings.llm.parallel_tool_calls,
+            proxy_tools=proxy,
             chat_completions_tools=chat_completions_tools,
             strict_tool_schemas=strict_tool_schemas,
             system_prompt_context=root_context,
@@ -513,6 +524,8 @@ async def run_strix_scan(
             is_whitebox=is_whitebox,
             is_diff_scoped=is_diff_scoped,
             interactive=interactive,
+            parallel_tool_calls=settings.llm.parallel_tool_calls,
+            proxy_tools=proxy,
             chat_completions_tools=chat_completions_tools,
             strict_tool_schemas=strict_tool_schemas,
             system_prompt_context=scope_context,

@@ -82,6 +82,8 @@ def render_system_prompt(
     is_root: bool = False,
     is_diff_scoped: bool = False,
     interactive: bool = False,
+    parallel_tool_calls: bool = False,
+    proxy_tools: bool = True,
     system_prompt_context: dict[str, Any] | None = None,
 ) -> str:
     """Render the system prompt. Returns empty string on template failure."""
@@ -110,6 +112,8 @@ def render_system_prompt(
             loaded_skill_names=list(skill_content.keys()),
             available_skills=get_available_skills(),
             interactive=interactive,
+            parallel_tool_calls=parallel_tool_calls,
+            proxy_tools=proxy_tools,
             is_root=is_root,
             system_prompt_context=system_prompt_context or {},
             **skill_content,
