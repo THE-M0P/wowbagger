@@ -7,7 +7,7 @@
 #
 #   docker build -t ghcr.io/THE-M0P/wowbagger-cloud .   (repo root context)
 # ============================================================================
-ARG BASE_IMAGE=ghcr.io/THE-M0P/wowbagger-base
+ARG BASE_IMAGE=ghcr.io/the-m0p/wowbagger-base
 FROM ${BASE_IMAGE}
 
 USER root

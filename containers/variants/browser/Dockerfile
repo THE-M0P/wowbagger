@@ -6,7 +6,7 @@
 #
 #   docker build -t ghcr.io/THE-M0P/wowbagger-browser .   (repo root context)
 # ============================================================================
-ARG BASE_IMAGE=ghcr.io/THE-M0P/wowbagger-base
+ARG BASE_IMAGE=ghcr.io/the-m0p/wowbagger-base
 FROM ${BASE_IMAGE}
 
 USER root
@@ -20,7 +20,10 @@ RUN mkdir -p /home/pentester/.npm-global
 
 RUN --mount=type=cache,target=/home/pentester/.npm \
     npm install -g agent-browser@${NPM_AGENT_BROWSER_VERSION} && \
-    npm cache clean --force
+    npm cache clean --force && \
+    # installed as root; pentester must own it (doctor chmods the platform
+    # binary at build time and would hit EPERM otherwise)
+    chown -R pentester:pentester /home/pentester/.npm-global
 
 ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium
 ENV AGENT_BROWSER_USER_AGENT="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"

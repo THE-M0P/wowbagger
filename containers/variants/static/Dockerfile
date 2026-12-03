@@ -6,7 +6,7 @@
 #
 #   docker build -t ghcr.io/THE-M0P/wowbagger-static .   (repo root context)
 # ============================================================================
-ARG BASE_IMAGE=ghcr.io/THE-M0P/wowbagger-base
+ARG BASE_IMAGE=ghcr.io/the-m0p/wowbagger-base
 FROM ${BASE_IMAGE}
 
 USER root
@@ -35,7 +35,10 @@ RUN --mount=type=cache,target=/home/pentester/.npm \
     npm install -g tree-sitter-cli@${NPM_TREE_SITTER_CLI_VERSION} && \
     npm cache clean --force && \
     # ast-grep ships two identical binaries (`ast-grep` and `sg`); dedupe (~52MB)
-    ln -sf ast-grep /home/pentester/.npm-global/lib/node_modules/@ast-grep/cli/sg
+    ln -sf ast-grep /home/pentester/.npm-global/lib/node_modules/@ast-grep/cli/sg && \
+    # installed as root; hand ownership to pentester (same EPERM class as the
+    # browser variant)
+    chown -R pentester:pentester /home/pentester/.npm-global
 
 ARG GO_GOVULNCHECK_VERSION=v1.10.0
 RUN --mount=type=cache,target=/root/go/pkg/mod \
