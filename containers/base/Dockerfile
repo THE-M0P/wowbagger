@@ -54,12 +54,12 @@ RUN --mount=type=cache,target=/root/go/pkg/mod \
     go install -v github.com/lc/gau/v2/cmd/gau@${GO_GAU_VERSION} && \
     go install -v github.com/projectdiscovery/dnsx/cmd/dnsx@${GO_DNSX_VERSION} && \
     go install -v github.com/hakluke/hakrawler@${GO_HAKRAWLER_VERSION} && \
-    go install -v github.com/Emoe/kxss@${GO_KXSS_VERSION} && \
-    go install -v github.com/owasp-amass/amass/v4/...@${GO_AMASS_VERSION}
+    go install -v github.com/Emoe/kxss@${GO_KXSS_VERSION}
 
-# katana: built from source at the pinned tag with pgx pinned to v5.9.0 — a
-# plain `go install` of the release tag pulls the unpatched pgx dependency
-# (upstream strix 48d93cd3 / 9798ecc4).
+# katana and amass: built from source at the pinned tags with pgx pinned to
+# v5.9.0 — a plain `go install` of the release tag pulls the unpatched pgx
+# dependency (CVE-2026-33815/33816, memory-safety; upstream strix 48d93cd3 /
+# 9798ecc4 for katana, and amass v5.1.3 still ships pgx v5.4.3).
 RUN --mount=type=cache,target=/root/go/pkg/mod \
     git clone --depth 1 --branch ${GO_KATANA_VERSION} https://github.com/projectdiscovery/katana.git /tmp/katana && \
     cd /tmp/katana && \
@@ -67,6 +67,14 @@ RUN --mount=type=cache,target=/root/go/pkg/mod \
     go mod tidy && \
     go build -o /out/bin/katana ./cmd/katana && \
     rm -rf /tmp/katana
+
+RUN --mount=type=cache,target=/root/go/pkg/mod \
+    git clone --depth 1 --branch ${GO_AMASS_VERSION} https://github.com/owasp-amass/amass.git /tmp/amass && \
+    cd /tmp/amass && \
+    go get github.com/jackc/pgx/v5@v5.9.0 && \
+    go mod tidy && \
+    go build -o /out/bin/amass ./cmd/amass && \
+    rm -rf /tmp/amass
 
 # ---------------------------------------------------------------------------
 # Runtime stage

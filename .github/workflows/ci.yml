@@ -166,6 +166,10 @@ jobs:
       # Gate on CRITICAL only: a tool-heavy pentest image will always carry
       # HIGHs in its dependencies; a newly published CRITICAL is what should
       # block a release (the brotli class of bug).
+      #
+      # GHCR, not Docker Hub: the aquasecurity/trivy Hub repository has been
+      # emptied. --scanners vuln: the secret scanner walks the SecLists
+      # wordlists (100s of MB) and times out; vuln is what the gate is for.
       - name: Scan base image (trivy, CRITICAL)
         if: ${{ steps.pushflag.outputs.value == 'true' }}
         run: |
@@ -174,8 +178,9 @@ jobs:
                 | grep '^ghcr.io/the-m0p/wowbagger-base:' | head -1)
           docker run --rm \
             -v /var/run/docker.sock:/var/run/docker.sock \
-            aquasecurity/trivy:0.76.2 image \
-            --severity CRITICAL --exit-code 1 --no-progress "$IMG"
+            ghcr.io/aquasecurity/trivy:0.76.2 image \
+            --scanners vuln --severity CRITICAL --exit-code 1 \
+            --timeout 10m --no-progress --skip-version-check "$IMG"
 
   build-variant:
     needs: build-base
