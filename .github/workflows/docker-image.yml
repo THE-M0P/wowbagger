@@ -50,6 +50,13 @@ jobs:
             echo "value=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Registry refs must be lowercase; github.repository_owner keeps its
+      # case (THE-M0P). metadata-action folds it for the base, but the
+      # variant tags are written directly, so compute it once here.
+      - name: Compute lowercase owner
+        id: ownerlc
+        run: echo "value=${OWNER,,}" >> "$GITHUB_OUTPUT"
+
       # 81 cols: pinned SHA exceeds the 80-col limit (zizmor unpinned-uses)
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
@@ -66,7 +73,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051
         with:
-          images: ghcr.io/${{ env.OWNER }}/wowbagger-base
+          images: ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-base
           tags: |
             type=ref,event=branch
             type=ref,event=tag
@@ -119,10 +126,10 @@ jobs:
           file: containers/variants/re/Dockerfile
           push: ${{ steps.pushflag.outputs.value == 'true' }}
           build-args: |
-            BASE_IMAGE=ghcr.io/${{ env.OWNER }}/wowbagger-base
+            BASE_IMAGE=ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-base
           tags: |
-            ghcr.io/${{ env.OWNER }}/wowbagger-re:latest
-            ghcr.io/${{ env.OWNER }}/wowbagger-re:sha-${{ github.sha }}
+            ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-re:latest
+            ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-re:sha-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           platforms: ${{ matrix.platform }}
@@ -134,10 +141,10 @@ jobs:
           file: containers/variants/cloud/Dockerfile
           push: ${{ steps.pushflag.outputs.value == 'true' }}
           build-args: |
-            BASE_IMAGE=ghcr.io/${{ env.OWNER }}/wowbagger-base
+            BASE_IMAGE=ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-base
           tags: |
-            ghcr.io/${{ env.OWNER }}/wowbagger-cloud:latest
-            ghcr.io/${{ env.OWNER }}/wowbagger-cloud:sha-${{ github.sha }}
+            ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-cloud:latest
+            ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-cloud:sha-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           platforms: ${{ matrix.platform }}
@@ -149,10 +156,10 @@ jobs:
           file: containers/variants/browser/Dockerfile
           push: ${{ steps.pushflag.outputs.value == 'true' }}
           build-args: |
-            BASE_IMAGE=ghcr.io/${{ env.OWNER }}/wowbagger-base
+            BASE_IMAGE=ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-base
           tags: |
-            ghcr.io/${{ env.OWNER }}/wowbagger-browser:latest
-            ghcr.io/${{ env.OWNER }}/wowbagger-browser:sha-${{ github.sha }}
+            ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-browser:latest
+            ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-browser:sha-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           platforms: ${{ matrix.platform }}
@@ -164,10 +171,10 @@ jobs:
           file: containers/variants/protocol/Dockerfile
           push: ${{ steps.pushflag.outputs.value == 'true' }}
           build-args: |
-            BASE_IMAGE=ghcr.io/${{ env.OWNER }}/wowbagger-base
+            BASE_IMAGE=ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-base
           tags: |
-            ghcr.io/${{ env.OWNER }}/wowbagger-protocol:latest
-            ghcr.io/${{ env.OWNER }}/wowbagger-protocol:sha-${{ github.sha }}
+            ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-protocol:latest
+            ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-protocol:sha-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           platforms: ${{ matrix.platform }}
@@ -179,10 +186,10 @@ jobs:
           file: containers/variants/static/Dockerfile
           push: ${{ steps.pushflag.outputs.value == 'true' }}
           build-args: |
-            BASE_IMAGE=ghcr.io/${{ env.OWNER }}/wowbagger-base
+            BASE_IMAGE=ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-base
           tags: |
-            ghcr.io/${{ env.OWNER }}/wowbagger-static:latest
-            ghcr.io/${{ env.OWNER }}/wowbagger-static:sha-${{ github.sha }}
+            ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-static:latest
+            ghcr.io/${{ steps.ownerlc.outputs.value }}/wowbagger-static:sha-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           platforms: ${{ matrix.platform }}
