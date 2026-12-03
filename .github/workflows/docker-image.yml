@@ -95,7 +95,10 @@ jobs:
         run: |
           set -eu
           for tag in $META_TAGS; do
-            short="${tag##*/}"
+            # Tag part = after the last colon (the base image is named
+            # wowbagger-base, so stripping to the last slash would keep the
+            # image name and produce an invalid ref like wowbagger:base:main).
+            short="${tag##*:}"
             legacy="ghcr.io/${OWNER}/wowbagger:${short#sha-}"
             docker tag "$tag" "$legacy"
             docker push "$legacy"
