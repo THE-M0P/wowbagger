@@ -2724,7 +2724,7 @@ def _add_run_args(p: argparse.ArgumentParser) -> None:
         action="append",
         dest="inject_headers",
         default=[],
-        help="inject a request header into every proxied request (repeatable, e.g. --inject-header 'X-hackerone:the_mop')",
+        help="inject a request header into every proxied request (repeatable, e.g. --inject-header 'X-hackerone:your-username')",
     )
     p.add_argument(
         "--block-host",
