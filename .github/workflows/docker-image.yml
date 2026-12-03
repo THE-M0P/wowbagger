@@ -102,8 +102,10 @@ jobs:
             # GHCR repo names must be lowercase; github.repository_owner keeps
             # its case (THE-M0P), so fold it.
             legacy="ghcr.io/${OWNER,,}/wowbagger:${short#sha-}"
-            docker tag "$tag" "$legacy"
-            docker push "$legacy"
+            # The base was pushed straight from the buildx builder to the
+            # registry (never loaded into the local daemon), so tag the remote
+            # manifest instead of using daemon-side docker tag/push.
+            docker buildx imagetools tag "$tag" "$legacy"
           done
 
       # Thin variant layers on top of the freshly built base. Each is a small
