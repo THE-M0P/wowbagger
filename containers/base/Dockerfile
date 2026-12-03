@@ -41,11 +41,12 @@ ARG GO_KXSS_VERSION=v0.0.0-20260531193025-acb2dc76e840
 ARG GO_AMASS_VERSION=v4.2.0
 
 ENV GOBIN=/out/bin
+# Static binaries: no cgo, so the gobuilder stage needs no toolchain beyond go.
+ENV CGO_ENABLED=0
 RUN --mount=type=cache,target=/root/go/pkg/mod \
     go telemetry off && \
     mkdir -p /out/bin && \
     go install -v github.com/projectdiscovery/httpx/cmd/httpx@${GO_HTTPX_VERSION} && \
-    go install -v github.com/projectdiscovery/katana/cmd/katana@${GO_KATANA_VERSION} && \
     go install -v github.com/projectdiscovery/cvemap/cmd/cvemap@${GO_CVEMAP_VERSION} && \
     go install -v github.com/jaeles-project/gospider@${GO_GOSPIDER_VERSION} && \
     go install -v github.com/projectdiscovery/interactsh/cmd/interactsh-client@${GO_INTERACTSH_VERSION} && \
@@ -55,6 +56,17 @@ RUN --mount=type=cache,target=/root/go/pkg/mod \
     go install -v github.com/hakluke/hakrawler@${GO_HAKRAWLER_VERSION} && \
     go install -v github.com/Emoe/kxss@${GO_KXSS_VERSION} && \
     go install -v github.com/owasp-amass/amass/v4/...@${GO_AMASS_VERSION}
+
+# katana: built from source at the pinned tag with pgx pinned to v5.9.0 — a
+# plain `go install` of the release tag pulls the unpatched pgx dependency
+# (upstream strix 48d93cd3 / 9798ecc4).
+RUN --mount=type=cache,target=/root/go/pkg/mod \
+    git clone --depth 1 --branch ${GO_KATANA_VERSION} https://github.com/projectdiscovery/katana.git /tmp/katana && \
+    cd /tmp/katana && \
+    go get github.com/jackc/pgx/v5@v5.9.0 && \
+    go mod tidy && \
+    go build -o /out/bin/katana ./cmd/katana && \
+    rm -rf /tmp/katana
 
 # ---------------------------------------------------------------------------
 # Runtime stage
@@ -125,6 +137,18 @@ RUN apt-get update && \
     libxmlsec1-dev pkg-config \
     wapiti theharvester \
     bsdmainutils
+
+# CVE-2026-111497: out-of-bounds write in the brotli decoder, fixed in brotli
+# 1.2.1. node, curl and python3 in this image all load the shared libbrotlidec,
+# so every HTTP client here would decode a malicious `Content-Encoding: br`
+# response with the decoder the OS ships. Kali rolling now carries 1.2.1-1;
+# fail the build loudly if a base-digest bump ever regresses it (upstream
+# strix dfdbe4b2 installed Debian's 1.2.0-4.1 debs when Kali still shipped
+# the vulnerable 1.2.0-4).
+RUN set -eux; \
+    BROTLI_V="$(dpkg-query -W -f='${Version}' libbrotli1)"; \
+    dpkg --compare-versions "${BROTLI_V}" ge 1.2.1; \
+    node -e 'const z=require("zlib");z.brotliDecompressSync(z.brotliCompressSync(Buffer.from("ok")))'
 
 RUN go telemetry off
 
@@ -261,7 +285,9 @@ RUN git clone https://github.com/aravind0x7/JS-Snooper.git && \
 
 USER root
 
-ARG TRUFFLEHOG_VERSION=3.97.9
+# 3.99.2 updates the embedded go-git/go-billy/amqp/mongo-driver past known
+# CVEs (upstream strix 59439887).
+ARG TRUFFLEHOG_VERSION=3.99.2
 RUN curl -sSfL https://raw.githubusercontent.com/trufflesecurity/trufflehog/main/scripts/install.sh | sh -s -- -b /home/pentester/.local/bin "v${TRUFFLEHOG_VERSION}" && \
     chown -R pentester:pentester /home/pentester/.local
 RUN set -eux; \
