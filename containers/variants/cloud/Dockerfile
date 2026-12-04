@@ -14,11 +14,16 @@ USER root
 
 ARG PIPX_PACU_VERSION=1.7.0
 ARG PIPX_SCOUTSUITE_VERSION=5.14.0
+# PIPX_HOME=/opt/pipx: pipx as root would put the venvs under /root/.local,
+# unreadable by the pentester runtime user — the wrappers would exec a
+# python they cannot reach. /opt/pipx keeps venvs + wrappers world-readable.
 RUN --mount=type=cache,target=/tmp/pipx-cache \
-    PIP_CACHE_DIR=/tmp/pipx-cache \
+    PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/opt/pipx/bin PIP_CACHE_DIR=/tmp/pipx-cache \
     pipx install pacu==${PIPX_PACU_VERSION} && \
-    PIP_CACHE_DIR=/tmp/pipx-cache \
-    pipx install scoutsuite==${PIPX_SCOUTSUITE_VERSION}
+    PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/opt/pipx/bin PIP_CACHE_DIR=/tmp/pipx-cache \
+    pipx install scoutsuite==${PIPX_SCOUTSUITE_VERSION} && \
+    install -m 0755 /opt/pipx/bin/pacu /usr/local/bin/ && \
+    install -m 0755 /opt/pipx/bin/scout /usr/local/bin/scoutsuite
 
 ARG KUBECTL_VERSION=v1.37.2
 RUN set -eux; \

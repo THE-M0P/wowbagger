@@ -14,13 +14,18 @@ USER root
 ARG PIPX_SEMGREP_VERSION=1.186.0
 ARG PIPX_BANDIT_VERSION=1.9.4
 ARG PIPX_PIP_AUDIT_VERSION=2.10.1
+# PIPX_HOME=/opt/pipx: pipx as root would put the venvs under /root/.local,
+# unreadable by the pentester runtime user — the wrappers would exec a
+# python they cannot reach. /opt/pipx keeps venvs + wrappers world-readable.
 RUN --mount=type=cache,target=/tmp/pipx-cache \
-    PIP_CACHE_DIR=/tmp/pipx-cache \
+    PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/opt/pipx/bin PIP_CACHE_DIR=/tmp/pipx-cache \
     pipx install semgrep==${PIPX_SEMGREP_VERSION} && \
-    PIP_CACHE_DIR=/tmp/pipx-cache \
+    PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/opt/pipx/bin PIP_CACHE_DIR=/tmp/pipx-cache \
     pipx install bandit==${PIPX_BANDIT_VERSION} && \
-    PIP_CACHE_DIR=/tmp/pipx-cache \
-    pipx install pip-audit==${PIPX_PIP_AUDIT_VERSION}
+    PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/opt/pipx/bin PIP_CACHE_DIR=/tmp/pipx-cache \
+    pipx install pip-audit==${PIPX_PIP_AUDIT_VERSION} && \
+    install -m 0755 /opt/pipx/bin/semgrep /opt/pipx/bin/bandit \
+        /opt/pipx/bin/pip-audit /usr/local/bin/
 
 ENV SEMGREP_ENABLE_VERSION_CHECK=0
 ENV SEMGREP_SEND_METRICS=off

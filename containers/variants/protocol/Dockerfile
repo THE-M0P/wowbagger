@@ -21,9 +21,11 @@ RUN apt-get update && \
 
 ARG GO_GRPCURL_VERSION=v1.9.4
 ENV DEBIAN_FRONTEND=noninteractive
+# GOBIN=/usr/local/bin: a plain `go install` as root lands in /root/go/bin,
+# which the pentester user (the image's runtime user) cannot read.
 RUN --mount=type=cache,target=/root/go/pkg/mod \
     go telemetry off && \
-    go install -v github.com/fullstorydev/grpcurl/cmd/grpcurl@${GO_GRPCURL_VERSION}
+    GOBIN=/usr/local/bin go install -v github.com/fullstorydev/grpcurl/cmd/grpcurl@${GO_GRPCURL_VERSION}
 
 ARG WEBSOCAT_VERSION=v1.14.2
 RUN set -eux; \
