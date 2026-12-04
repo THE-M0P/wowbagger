@@ -1889,6 +1889,40 @@ def _image_exists(image: str) -> bool:
         return False
 
 
+def _discover_smoke_images() -> list[str]:
+    """Candidate smoke images: the known set plus any local ``wowbagger*``
+    images found in the daemon (any tag except ``<none>``).
+
+    Known images first (deterministic report layout), discovered extras
+    alphabetical. A new variant image is picked up automatically — the
+    matrix scales with the image set instead of a hard-coded list.
+    """
+    images = list(_SMOKE_KNOWN_IMAGES)
+    try:
+        out = subprocess.run(
+            ["docker", "images", "--format", "{{.Repository}}:{{.Tag}}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return images
+    if out.returncode != 0:
+        return images
+    for line in out.stdout.splitlines():
+        line = line.strip()
+        if not line or line.endswith(":<none>"):
+            continue
+        repo, _, tag = line.rpartition(":")
+        if not tag:
+            continue
+        if (repo == "wowbagger" or repo.startswith("wowbagger-")) and line not in images:
+            images.append(line)
+    known = [i for i in images if i in _SMOKE_KNOWN_IMAGES]
+    extras = sorted(i for i in images if i not in _SMOKE_KNOWN_IMAGES)
+    return known + extras
+
+
 def _smoke_report_verdict(report_path: Path) -> bool | None:
     """Parse the smoke-report.md TALLY line for a definitive verdict.
 
@@ -2138,7 +2172,7 @@ def run_smoke(args: argparse.Namespace) -> int:
     args._smoke_specialist_pack = specialist_pack
 
     matrix = args.sandbox_image is None
-    images = [args.sandbox_image] if matrix is False else list(_SMOKE_KNOWN_IMAGES)
+    images = [args.sandbox_image] if matrix is False else _discover_smoke_images()
 
     ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
     top_dir = (

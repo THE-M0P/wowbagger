@@ -460,6 +460,9 @@ def test_smoke_matrix_skips_unbuilt(
 ) -> None:
     """No images built locally → everything SKIPPED, rc 2, strix never runs."""
     tmp = env["tmp"]
+    monkeypatch.setattr(
+        engage, "_discover_smoke_images", lambda: list(engage._SMOKE_KNOWN_IMAGES)
+    )
     monkeypatch.setattr(engage, "_image_exists", lambda img: False)
     ran: list[str] = []
     real_run = engage.subprocess.run
@@ -490,6 +493,9 @@ def test_smoke_matrix_runs_built_images(
         "wowbagger-static:local",
     }
     monkeypatch.setattr(
+        engage, "_discover_smoke_images", lambda: list(engage._SMOKE_KNOWN_IMAGES)
+    )
+    monkeypatch.setattr(
         engage, "_image_exists", lambda img: img in built
     )
     body = """#!/usr/bin/env python3
@@ -515,3 +521,33 @@ raise SystemExit(0)
     matrix = (tmp / "smoke-out" / "smoke-matrix-report.md").read_text()
     assert "2/2 built images green" in matrix
     assert matrix.count("SKIPPED (not built)") == 4
+
+
+def test_smoke_discovery_finds_extra_images(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """docker images scan: wowbagger* repos are candidates (any tag),
+    <none> tags and foreign images are not; known order is preserved."""
+    docker_images_out = "".join(
+        s + "\n"
+        for s in (
+            "wowbagger-sandbox:local",
+            "wowbagger-mobile:local",      # new variant → picked up
+            "wowbagger-sandbox:custom",    # odd tag → picked up
+            "wowbagger-re:<none>",         # dangling → excluded
+            "nginx:latest",                # foreign → excluded
+            "ghcr.io/the-m0p/wowbagger:latest",  # namespaced → excluded
+        )
+    )
+    monkeypatch.setattr(
+        engage.subprocess,
+        "run",
+        lambda *a, **k: type("R", (), {"returncode": 0, "stdout": docker_images_out})(),
+    )
+    result = engage._discover_smoke_images()
+    # Known six first, in order...
+    assert result[:6] == engage._SMOKE_KNOWN_IMAGES
+    # ...then discovered extras, sorted.
+    assert result[6:] == ["wowbagger-mobile:local", "wowbagger-sandbox:custom"]
+    assert "nginx:latest" not in result
+    assert not any("<none>" in r for r in result)
