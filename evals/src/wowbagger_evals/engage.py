@@ -3233,8 +3233,13 @@ def _add_watch_args(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "engagement",
         type=Path,
+        nargs="?",
+        default=None,
         metavar="ENGAGEMENT_DIR",
-        help="engagement directory to watch (the dir passed to --engagement)",
+        help=(
+            "engagement directory to watch (the dir passed to --engagement). "
+            "Omit to auto-follow the newest run under the runs dir."
+        ),
     )
     p.add_argument(
         "--interval",

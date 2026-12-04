@@ -750,3 +750,51 @@ def test_watch_app_action_follow(tmp_path: Path) -> None:
             app.action_follow()  # must not raise once mounted
 
     asyncio.run(drive())
+
+
+# ---------------------------------------------------------------------------
+# _newest_run_dir — auto-follow the newest run
+# ---------------------------------------------------------------------------
+
+
+def _make_run(root: Path, rel: str, mtime: float) -> Path:
+    d = root / rel
+    (d / "strix_runs").mkdir(parents=True, exist_ok=True)
+    import os
+
+    os.utime(d, (mtime, mtime))
+    return d
+
+
+def test_newest_run_dir_picks_newest(tmp_path: Path) -> None:
+    t0 = 1_000_000.0
+    _make_run(tmp_path, "smoke/smoke-20260101T000000/sandbox", t0)
+    _make_run(tmp_path, "smoke/smoke-20260102T000000/sandbox", t0 + 100)
+    _make_run(
+        tmp_path, "engagements/example.com/chain-001", t0 + 200
+    )
+    newest = watch._newest_run_dir(tmp_path)
+    assert newest == tmp_path / "engagements" / "example.com" / "chain-001"
+
+
+def test_newest_run_dir_ignores_dirs_without_strix_runs(
+    tmp_path: Path,
+) -> None:
+    t0 = 1_000_000.0
+    # A parent/aggregate dir with no strix_runs of its own must not win,
+    # even if its mtime is the newest.
+    _make_run(tmp_path, "smoke/smoke-20260101T000000/sandbox", t0)
+    parent = tmp_path / "smoke" / "smoke-20260101T000000"
+    import os
+
+    os.utime(parent, (t0 + 999, t0 + 999))
+    newest = watch._newest_run_dir(tmp_path)
+    assert newest == tmp_path / "smoke" / "smoke-20260101T000000" / "sandbox"
+
+
+def test_newest_run_dir_empty_root(tmp_path: Path) -> None:
+    assert watch._newest_run_dir(tmp_path) is None
+
+
+def test_newest_run_dir_missing_root(tmp_path: Path) -> None:
+    assert watch._newest_run_dir(tmp_path / "nope") is None

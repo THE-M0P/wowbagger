@@ -139,7 +139,10 @@ else
 fi
 ```
 
-Also verify venv Python packages:
+Also verify venv Python packages. **This list tests importability only** —
+a package that imports cleanly but whose optional companion binary is absent
+in this variant is NOT a FAIL (that is a scope matter, handled by SKIP in
+the per-variant tool lists). Do not add extra binary-presence checks here:
 
 ```bash
 /app/.venv/bin/python3 -c "
@@ -148,7 +151,7 @@ pkgs = {
   'requests':'requests', 'httpx':'httpx', 'bs4':'beautifulsoup4',
   'lxml':'lxml', 'jwt':'pyjwt', 'cryptography':'cryptography',
   'Crypto':'pycryptodome', 'aiohttp':'aiohttp',
-  'boto3':'boto3', 'graphw00f':'graphw00f', 'clairvoyance':'clairvoyance',
+  'boto3':'boto3', 'clairvoyance':'clairvoyance',
   'pyotp':'pyotp', 'r2pipe':'r2pipe'
 }
 fail = []

@@ -13,6 +13,7 @@ import argparse
 import contextlib
 import json
 import re
+import sys
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,6 +26,8 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.widgets import Footer, RichLog, Static
+
+from wowbagger_evals.config import RUNS_DIR as _RUNS_DIR
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1022,11 +1025,42 @@ class WatchApp(App):
 # ---------------------------------------------------------------------------
 
 
+def _newest_run_dir(runs_root: Path) -> Path | None:
+    """Newest directory under runs_root that contains a ``strix_runs/`` subdir.
+
+    Every real run (single-image smoke, matrix image dirs, engagement chains)
+    has one; aggregate/parent dirs do not. Returns None when runs_root is
+    absent or holds no run dirs.
+    """
+    if not runs_root.is_dir():
+        return None
+    best: tuple[float, Path] | None = None
+    for d in runs_root.rglob("*"):
+        if d.is_dir() and (d / "strix_runs").is_dir():
+            try:
+                mtime = d.stat().st_mtime
+            except OSError:
+                continue
+            if best is None or mtime > best[0]:
+                best = (mtime, d)
+    return best[1] if best else None
+
+
 def run_watch(args: argparse.Namespace) -> int:
-    engagement_dir = Path(args.engagement).expanduser().resolve()
-    if not engagement_dir.is_dir():
-        print(f"engage watch: directory not found: {engagement_dir}")
-        return 2
+    if args.engagement:
+        engagement_dir = Path(args.engagement).expanduser().resolve()
+        if not engagement_dir.is_dir():
+            print(f"engage watch: directory not found: {engagement_dir}")
+            return 2
+    else:
+        engagement_dir = _newest_run_dir(_RUNS_DIR)
+        if engagement_dir is None:
+            print(
+                f"engage watch: no run dirs found under {_RUNS_DIR}",
+                file=sys.stderr,
+            )
+            return 2
+        print(f"engage watch: following newest run: {engagement_dir}")
 
     interval = getattr(args, "interval", 2)
     WatchApp(engagement_dir, interval).run()
