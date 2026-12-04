@@ -391,11 +391,14 @@ ARG PIP_PYCRYPTODOME_VERSION=4.5.0
 ARG PIP_AIOHTTP_VERSION=3.14.5
 ARG PIP_PYOTP_VERSION=2.12.1
 ARG PIP_BOTO3_VERSION=1.44.7
-ARG PIP_GRAPHW00F_VERSION=0.0.1
 ARG PIP_CLAIRVOYANCE_VERSION=2.5.5
 ARG PIP_R2PIPE_VERSION=2.1.0
 ARG PIP_PYTHON3_SAML_VERSION=1.16.0
 ARG CLOUD_ENUM_REV=21af4f9b0899bebb8f0b6dd4c0839eec33d2bb19
+# graphw00f: the PyPI name is a defensive-hold placeholder (Metano Labs, v0.0.1 —
+# "inert... NOT the real graphw00f tool"). The real tool is script-based, so it
+# installs from git at a pinned commit with a wrapper CLI (see below).
+ARG GRAPHW00F_REV=4901f824140a
 RUN python3 -m venv /app/.venv && \
     /app/.venv/bin/pip install --no-cache-dir caido-sdk-client==${PIP_CAIDO_SDK_VERSION} && \
     /app/.venv/bin/pip install --no-cache-dir \
@@ -404,7 +407,7 @@ RUN python3 -m venv /app/.venv && \
         pyjwt==${PIP_PYJWT_VERSION} cryptography==${PIP_CRYPTOGRAPHY_VERSION} \
         pycryptodome==${PIP_PYCRYPTODOME_VERSION} aiohttp==${PIP_AIOHTTP_VERSION} \
         pyotp==${PIP_PYOTP_VERSION} boto3==${PIP_BOTO3_VERSION} \
-        graphw00f==${PIP_GRAPHW00F_VERSION} clairvoyance==${PIP_CLAIRVOYANCE_VERSION} \
+        clairvoyance==${PIP_CLAIRVOYANCE_VERSION} \
         r2pipe==${PIP_R2PIPE_VERSION} && \
     /app/.venv/bin/pip install --no-cache-dir "git+https://github.com/initstring/cloud_enum.git@${CLOUD_ENUM_REV}" || true && \
     { /app/.venv/bin/pip install --no-cache-dir python3-saml==${PIP_PYTHON3_SAML_VERSION} || true; } && \
@@ -414,6 +417,19 @@ RUN python3 -m venv /app/.venv && \
         'exec /app/.venv/bin/python /home/pentester/tools/jwt_tool/jwt_tool.py "$@"' \
         > /home/pentester/.local/bin/jwt_tool && \
     chmod +x /home/pentester/.local/bin/jwt_tool
+
+# graphw00f — GraphQL engine fingerprinting. Script-based tool (no pip package),
+# cloned at a pinned commit; the wrapper uses the venv python so `requests`
+# resolves. The explore profiles call the `graphw00f` CLI directly. (root: /opt)
+USER root
+RUN git clone --quiet https://github.com/dolevf/graphw00f /opt/graphw00f && \
+    git -C /opt/graphw00f checkout --quiet ${GRAPHW00F_REV} && \
+    printf '%s\n' \
+        '#!/bin/sh' \
+        'exec /app/.venv/bin/python3 /opt/graphw00f/main.py "$@"' \
+        > /usr/local/bin/graphw00f && \
+    chmod 0755 /usr/local/bin/graphw00f
+USER pentester
 
 # jwt_tool 2.3.0 + Python 3.14: configparser.write() raises InvalidWriteError on
 # keys containing ':' (used as comment stubs in jwt_tool's config). Skip createConfig()
@@ -468,6 +484,9 @@ RUN chmod +x /usr/local/bin/nuclei-parse /usr/local/bin/sqlmap-parse \
 
 COPY containers/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+
+# Variant marker — the smoke test reads this to scope its required tool list.
+RUN echo "base" > /etc/wowbagger-variant
 
 USER pentester
 WORKDIR /workspace

@@ -9,7 +9,11 @@ Do NOT attempt to fix failures — document them and move on.
 
 **Runs:** standalone, after a fresh image build.
 **Receives:** nothing. No prior output needed.
-**Produces:** `/workspace/smoke-report.md` — PASS/FAIL per tool, exact errors for any failure.
+**Produces:** `/workspace/workspace/smoke-report.md` — the machine-checkable evidence file:
+one `PASS`/`FAIL`/`SKIP` line per test unit, appended incrementally after each
+phase, ending with a `TALLY` line. The harness copies this file out of the
+sandbox and parses it for the verdict — it is the evidence of record. Your
+final chat report is the human-readable summary.
 **Feeds:** nobody. This is a build verification pass, not an engagement.
 
 ---
@@ -66,35 +70,61 @@ cp /tmp/smoke.py /tmp/smoke-src/
 
 ---
 
+## Scope — Which Tools This Image Owns
+
+Images are layered: every variant is built on the base image and adds its own
+tool set. This image's variant is declared in `/etc/wowbagger-variant`
+(`base`, `re`, `browser`, `cloud`, `protocol`, `static`).
+
+1. Read the variant: `VARIANT=$(cat /etc/wowbagger-variant 2>/dev/null || echo base)`
+2. The required tool set is **BASE + that variant's ADDS** (lists in Phase 1).
+3. Every tool check in Phases 1–7 for a tool **not** in the required set is out
+   of scope: record `SKIP <tool> — not in <variant> image`. Never FAIL it.
+4. The `/app/.venv313` check (pwntools/angr) applies to the `re` variant only.
+
+Initialize the report file and result helpers **now**, before Phase 1:
+
+```bash
+VARIANT=$(cat /etc/wowbagger-variant 2>/dev/null || echo base)
+REPORT=/workspace/workspace/smoke-report.md
+echo "# Smoke Report — variant=$VARIANT — $(date -u +%FT%TZ)" > "$REPORT"
+ok()   { echo "PASS $1" | tee -a "$REPORT"; }
+fail() { echo "FAIL $1 — $2" | tee -a "$REPORT"; }
+skip() { echo "SKIP $1 — $2" | tee -a "$REPORT"; }
+```
+
+Every test unit in every phase must produce exactly one `ok`/`fail`/`skip`
+call. On a continuation pass (context ran out, run resumed) `$REPORT`
+already contains the previous pass's progress — do NOT re-initialize it,
+just keep appending.
+
+---
+
 ## Phase 1 — Binary Presence Check
 
-Every tool must be on PATH before any further testing:
+Every **required** tool (BASE + ADDS[$VARIANT], see Scope) must be on PATH
+before any further testing:
 
 ```bash
 TOOLS=(
-  # network / web
+  # BASE — present in every image
   nmap ncat masscan naabu
   httpx katana gospider hakrawler waybackurls gau dnsx kxss
   nuclei subfinder ffuf gobuster feroxbuster wfuzz nikto whatweb wafw00f
   hydra medusa sqlmap commix dalfox wapiti tplmap smuggler
-  grpcurl interactsh-client
-  websocat socat
-  # recon / OSINT
+  interactsh-client socat
   amass cvemap searchsploit arjun
-  # auth / crypto
   jwt_tool
-  # static analysis
-  semgrep bandit trufflehog gitleaks trivy codeql govulncheck
-  retire js-beautify sg
-  # binary
-  r2 checksec binwalk afl-fuzz gdb ltrace strace ghidra-headless
-  hashcat
-  # infra
-  aws kubectl caido-cli
-  redis-cli ldapsearch swaks mosquitto_pub
-  # misc
-  testssl padbuster
+  trufflehog retire js-beautify
+  testssl padbuster caido-cli
 )
+case "$VARIANT" in
+  re)       TOOLS+=(r2 checksec binwalk afl-fuzz gdb ltrace strace ghidra-headless hashcat) ;;
+  browser)  TOOLS+=(chromium agent-browser) ;;
+  cloud)    TOOLS+=(aws kubectl pacu scoutsuite) ;;
+  protocol) TOOLS+=(grpcurl websocat redis-cli ldapsearch swaks mosquitto_pub) ;;
+  static)   TOOLS+=(semgrep bandit gitleaks trivy codeql govulncheck sg) ;;
+esac
 
 MISSING=()
 for tool in "${TOOLS[@]}"; do
@@ -102,10 +132,10 @@ for tool in "${TOOLS[@]}"; do
 done
 
 if [[ ${#MISSING[@]} -eq 0 ]]; then
-  echo "PASS Phase 1 — all ${#TOOLS[@]} tools present"
+  ok "Phase 1 — all ${#TOOLS[@]} required tools present ($VARIANT)"
 else
-  echo "FAIL Phase 1 — missing: ${MISSING[*]}"
-  echo "Do not proceed until all tools are present"
+  fail "Phase 1" "missing required tools: ${MISSING[*]}"
+  echo "Do not proceed until all required tools are present"
 fi
 ```
 
@@ -130,7 +160,9 @@ print('venv PASS' if not fail else 'venv FAIL: ' + ' '.join(fail))
 "
 
 # venv313 — binary exploitation packages (pwntools/angr live here; Python 3.13)
-/app/.venv313/bin/python3 -c "
+# re variant only — the other images do not carry this venv.
+if [[ "$VARIANT" == "re" ]]; then
+  /app/.venv313/bin/python3 -c "
 import importlib
 pkgs313 = {'pwn':'pwntools', 'angr':'angr'}
 fail313 = []
@@ -139,6 +171,9 @@ for mod, pkg in pkgs313.items():
     except ImportError as e: fail313.append(pkg); print('FAIL', pkg, str(e))
 print('venv313 PASS' if not fail313 else 'venv313 FAIL: ' + ' '.join(fail313))
 " 2>/dev/null || echo "FAIL venv313 — python3.13 not found"
+else
+  skip "venv313" "not in $VARIANT image"
+fi
 
 # caido_api.py — agent's proxy integration module; must import cleanly
 /app/.venv/bin/python3 -c "
@@ -157,8 +192,7 @@ Each parser must accept minimal synthetic input and return valid JSON. A FAIL he
 the parser has a Python import error, crash, or emits non-JSON output.
 
 ```bash
-ok() { echo "PASS $1"; }
-fail() { echo "FAIL $1 — $2"; }
+# ok/fail/skip are already defined in the Scope section (they append to $REPORT)
 
 check_json() {
   local name="$1"; local result="$2"
@@ -476,10 +510,10 @@ hashcat --version 2>/dev/null | head -1 && ok "hashcat"
 ## Phase 6 — Crypto / Auth Tools
 
 ```bash
-# pyotp (venv)
+# pyotp (venv) — 160-bit secret: pyotp 2.12.1 rejects secrets below 112 bits
 /app/.venv/bin/python3 -c "
 import pyotp
-totp = pyotp.TOTP('JBSWY3DPEHPK3PXP')
+totp = pyotp.TOTP('JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP')
 code = totp.now()
 assert totp.verify(code), 'TOTP verify failed'
 print('PASS pyotp: code =', code)
@@ -637,18 +671,28 @@ kill $HTTP_PID 2>/dev/null && echo "HTTP server stopped"
 
 ## Phase 8 — Final Report
 
-Tally all PASS/FAIL lines from earlier in this session (no log file needed — recall
-from the conversation). Write `/workspace/smoke-report.md`:
+Tally from the report file itself (do not recall from conversation) and append
+the TALLY line — the harness parses it for the verdict:
+
+```bash
+PASS_N=$(grep -c '^PASS' "$REPORT")
+FAIL_N=$(grep -c '^FAIL' "$REPORT")
+SKIP_N=$(grep -c '^SKIP' "$REPORT")
+echo "TALLY total=$((PASS_N+FAIL_N+SKIP_N)) pass=$PASS_N fail=$FAIL_N skip=$SKIP_N" | tee -a "$REPORT"
+```
+
+Then write your final chat report (the harness captures it as the master
+report) in this shape. Do NOT retype the full per-tool table — it is in
+`/workspace/workspace/smoke-report.md`; summarize it.
 
 ```markdown
-# Smoke Test Report — wowbagger:<IMAGE_TAG> — <DATE>
+# Smoke Test Report — wowbagger:<variant> — <DATE>
 
 ## Result: PASS / FAIL
 
 ## Summary
-- Tools tested: <N>
-- PASS: <N>
-- FAIL: <N>
+- Tools tested: <N> (PASS <N> / FAIL <N> / SKIP <N>)
+- Full per-tool table: /workspace/workspace/smoke-report.md
 
 ## Failures
 <tool> — <exact error>
@@ -664,5 +708,6 @@ from the conversation). Write `/workspace/smoke-report.md`:
 - interactsh-client: URL registration requires outbound network; may be empty in isolated env
 ```
 
-**PASS criteria:** zero FAIL lines, all 26 parsers emit valid JSON, all binary tools respond
-to `--version` or `--help`, venv imports all clean.
+**PASS criteria:** zero FAIL lines in `$REPORT`, all parsers emit valid JSON, all
+required binary tools respond to `--version` or `--help`, venv imports all clean.
+SKIP lines (tools from other variants) never count against the verdict.

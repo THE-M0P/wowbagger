@@ -55,7 +55,8 @@ def _smoke_args(tmp_path: Path, **overrides: Any) -> Namespace:
         "specialist_pack": tmp_path / "smoke-pack",
         "no_notify": True,
         "output": tmp_path / "smoke-out",
-        "sandbox_image": None,
+        # Explicit image → single-image mode (None now means matrix run).
+        "sandbox_image": "test:img",
         "sandbox_network": None,
         "llm": None,
         "llm_api_base": None,
@@ -76,6 +77,9 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(
         engage, "_teardown_sandbox", lambda key, *a: torn_down.append(key)
     )
+    # Default: the requested image exists. Matrix tests override this with a
+    # specific built-set (later monkeypatch.setattr wins).
+    monkeypatch.setattr(engage, "_image_exists", lambda img: True)
     _smoke_pack(tmp_path)
     return {"tmp": tmp_path, "torn_down": torn_down}
 
@@ -348,3 +352,166 @@ def test_smoke_disable_streaming_env(
     rc = engage.run_smoke(_smoke_args(tmp, disable_streaming=True))
     assert rc == 0
     assert seen and seen[0] == "1"
+
+
+# ---------------------------------------------------------------------------
+# smoke-report.md TALLY verdict (evidence-of-record file parsing)
+# ---------------------------------------------------------------------------
+
+
+def _write_report(tmp_path: Path, text: str) -> Path:
+    p = tmp_path / "smoke-report.md"
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def test_smoke_report_verdict_pass(tmp_path: Path) -> None:
+    p = _write_report(
+        tmp_path,
+        "# Smoke Report\nPASS nmap\nFAIL gdb — missing\n"
+        "TALLY total=10 pass=9 fail=1 skip=0\n",
+    )
+    assert engage._smoke_report_verdict(p) is False
+
+
+def test_smoke_report_verdict_all_pass(tmp_path: Path) -> None:
+    p = _write_report(
+        tmp_path, "PASS nmap\nPASS sqlmap\nTALLY total=2 pass=2 fail=0 skip=0\n"
+    )
+    assert engage._smoke_report_verdict(p) is True
+
+
+def test_smoke_report_verdict_absent_file(tmp_path: Path) -> None:
+    assert engage._smoke_report_verdict(tmp_path / "nope.md") is None
+
+
+def test_smoke_report_verdict_no_tally(tmp_path: Path) -> None:
+    p = _write_report(tmp_path, "PASS nmap\nPASS sqlmap\n")
+    assert engage._smoke_report_verdict(p) is None
+
+
+def test_smoke_report_verdict_zero_total(tmp_path: Path) -> None:
+    p = _write_report(tmp_path, "TALLY total=0 pass=0 fail=0 skip=0\n")
+    assert engage._smoke_report_verdict(p) is None
+
+
+def test_smoke_file_verdict_overrides_narrative(
+    env: dict[str, Any], capsys, monkeypatch
+) -> None:
+    """A TALLY file with fail=0 passes even when the narrative is unclear."""
+    tmp = env["tmp"]
+    monkeypatch.setattr(engage, "_image_exists", lambda img: True)
+    body = """#!/usr/bin/env python3
+import os
+from pathlib import Path
+
+cwd = Path.cwd()
+run_dir = cwd / "strix_runs" / "scan-1"
+run_dir.mkdir(parents=True, exist_ok=True)
+run_dir.joinpath("penetration_test_report.md").write_text("all good, no verdict line")
+run_dir.joinpath("audit.jsonl").write_text("")
+(cwd / "workspace").mkdir(exist_ok=True)
+(cwd / "workspace" / "smoke-report.md").write_text(
+    "PASS nmap\\nTALLY total=1 pass=1 fail=0 skip=0\\n"
+)
+raise SystemExit(0)
+"""
+    p = tmp / "fake-strix.py"
+    p.write_text(body)
+    p.chmod(p.stat().st_mode | 0o111)
+    rc = engage.run_smoke(_smoke_args(tmp))
+    assert rc == 0, capsys.readouterr().out
+
+
+def test_smoke_file_verdict_fail_overrides_narrative(
+    env: dict[str, Any], capsys, monkeypatch
+) -> None:
+    """A TALLY file with fail>0 fails even when the narrative says pass."""
+    tmp = env["tmp"]
+    monkeypatch.setattr(engage, "_image_exists", lambda img: True)
+    body = """#!/usr/bin/env python3
+from pathlib import Path
+
+cwd = Path.cwd()
+run_dir = cwd / "strix_runs" / "scan-1"
+run_dir.mkdir(parents=True, exist_ok=True)
+run_dir.joinpath("penetration_test_report.md").write_text("Overall **PASS** — done")
+run_dir.joinpath("audit.jsonl").write_text("")
+(cwd / "workspace").mkdir(exist_ok=True)
+(cwd / "workspace" / "smoke-report.md").write_text(
+    "PASS nmap\\nFAIL gdb — missing\\nTALLY total=2 pass=1 fail=1 skip=0\\n"
+)
+raise SystemExit(0)
+"""
+    p = tmp / "fake-strix.py"
+    p.write_text(body)
+    p.chmod(p.stat().st_mode | 0o111)
+    rc = engage.run_smoke(_smoke_args(tmp))
+    assert rc == 1, capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# Matrix mode (no --sandbox-image → smoke every built known image)
+# ---------------------------------------------------------------------------
+
+
+def test_smoke_matrix_skips_unbuilt(
+    env: dict[str, Any], capsys, monkeypatch
+) -> None:
+    """No images built locally → everything SKIPPED, rc 2, strix never runs."""
+    tmp = env["tmp"]
+    monkeypatch.setattr(engage, "_image_exists", lambda img: False)
+    ran: list[str] = []
+    real_run = engage.subprocess.run
+
+    def recording_run(argv, **kw):
+        ran.append(argv[0])
+        return real_run(argv, **kw)
+
+    monkeypatch.setattr(engage.subprocess, "run", recording_run)
+    rc = engage.run_smoke(_smoke_args(tmp, sandbox_image=None))
+    out = capsys.readouterr().out
+    assert rc == 2
+    assert "nothing to do" in out
+    # The docker-image probe ran, but the fake strix never did.
+    assert not any(a.endswith("fake-strix.py") for a in ran)
+    # Matrix report written with all rows SKIPPED.
+    matrix = (tmp / "smoke-out" / "smoke-matrix-report.md").read_text()
+    assert matrix.count("SKIPPED (not built)") == len(engage._SMOKE_KNOWN_IMAGES)
+
+
+def test_smoke_matrix_runs_built_images(
+    env: dict[str, Any], capsys, monkeypatch
+) -> None:
+    """Two built images → both smoked in separate run dirs, aggregate report."""
+    tmp = env["tmp"]
+    built = {
+        "wowbagger-sandbox:local",
+        "wowbagger-static:local",
+    }
+    monkeypatch.setattr(
+        engage, "_image_exists", lambda img: img in built
+    )
+    body = """#!/usr/bin/env python3
+from pathlib import Path
+
+cwd = Path.cwd()
+run_dir = cwd / "strix_runs" / "scan-1"
+run_dir.mkdir(parents=True, exist_ok=True)
+run_dir.joinpath("penetration_test_report.md").write_text("Overall **PASS**")
+run_dir.joinpath("audit.jsonl").write_text("")
+raise SystemExit(0)
+"""
+    p = tmp / "fake-strix.py"
+    p.write_text(body)
+    p.chmod(p.stat().st_mode | 0o111)
+    rc = engage.run_smoke(_smoke_args(tmp, sandbox_image=None))
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    # Per-image run dirs created for the built images.
+    assert (tmp / "smoke-out" / "sandbox" / "smoke-master-report.md").is_file()
+    assert (tmp / "smoke-out" / "static" / "smoke-master-report.md").is_file()
+    # Aggregate matrix report reflects 2 green, 4 skipped.
+    matrix = (tmp / "smoke-out" / "smoke-matrix-report.md").read_text()
+    assert "2/2 built images green" in matrix
+    assert matrix.count("SKIPPED (not built)") == 4

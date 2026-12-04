@@ -57,5 +57,8 @@ RUN python3.13 -m venv /app/.venv313 && \
     /app/.venv313/bin/pip install --no-cache-dir pwntools==${PIP_PWNTOLS_VERSION} && \
     /app/.venv313/bin/pip install --no-cache-dir angr==${PIP_ANGR_VERSION} "bitstring<4.0"
 
+# Variant marker — the smoke test reads this to scope its required tool list.
+RUN echo "re" > /etc/wowbagger-variant
+
 USER pentester
 WORKDIR /workspace

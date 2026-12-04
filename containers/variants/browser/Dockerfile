@@ -44,6 +44,9 @@ RUN set -eux; \
     rm /tmp/agent-browser.sh; \
     env -i bash -lc 'test "${AGENT_BROWSER_IDLE_TIMEOUT_MS}" = "180000"'
 
+# Variant marker — the smoke test reads this to scope its required tool list.
+RUN echo "browser" > /etc/wowbagger-variant
+
 USER pentester
 RUN /home/pentester/.npm-global/bin/agent-browser doctor --offline --quick
 

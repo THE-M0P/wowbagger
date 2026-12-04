@@ -81,6 +81,9 @@ RUN set -eux; \
     rm -f /tmp/trivy /tmp/trivy.tgz; \
     trivy --version
 
+# Variant marker — the smoke test reads this to scope its required tool list.
+RUN echo "static" > /etc/wowbagger-variant
+
 USER pentester
 
 # Pinned parser releases (not HEAD) so upstream pushes don't change the image.

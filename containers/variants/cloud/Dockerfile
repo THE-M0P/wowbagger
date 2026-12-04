@@ -56,5 +56,8 @@ RUN set -eux; \
     aws --version | grep -q "${AWSCLI_VERSION}"; \
     rm -rf /tmp/awscliv2.zip /tmp/awscli-install/
 
+# Variant marker — the smoke test reads this to scope its required tool list.
+RUN echo "cloud" > /etc/wowbagger-variant
+
 USER pentester
 WORKDIR /workspace

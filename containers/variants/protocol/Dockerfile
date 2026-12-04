@@ -39,5 +39,8 @@ RUN set -eux; \
         -o /usr/local/bin/websocat; \
     chmod 0755 /usr/local/bin/websocat
 
+# Variant marker — the smoke test reads this to scope its required tool list.
+RUN echo "protocol" > /etc/wowbagger-variant
+
 USER pentester
 WORKDIR /workspace

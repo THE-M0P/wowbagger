@@ -1864,56 +1864,80 @@ def _context_exhausted(strix_rundir: Path) -> bool:
     return False
 
 
-def run_smoke(args: argparse.Namespace) -> int:
-    """Launch the smoke-test specialist against the sandbox image.
+# Known image set for matrix smoke runs: base + five variants, local tags.
+_SMOKE_KNOWN_IMAGES = [
+    "wowbagger-sandbox:local",
+    "wowbagger-re:local",
+    "wowbagger-browser:local",
+    "wowbagger-cloud:local",
+    "wowbagger-protocol:local",
+    "wowbagger-static:local",
+]
 
-    Creates a timestamped run dir and runs the smoke-test.md profile. Verdict
-    comes from strix's native penetration_test_report.md — no custom file write
-    required. With --max-smoke-loops > 1, loops when context ran out before the
-    agent could finish; each continuation pass gets the previous report staged
-    into the workspace so the agent knows what was already covered.
+
+def _image_exists(image: str) -> bool:
+    """True if the image is present in the local Docker daemon."""
+    try:
+        probe = subprocess.run(
+            ["docker", "image", "inspect", image],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        return probe.returncode == 0
+    except OSError:
+        return False
+
+
+def _smoke_report_verdict(report_path: Path) -> bool | None:
+    """Parse the smoke-report.md TALLY line for a definitive verdict.
+
+    The profile appends one PASS/FAIL/SKIP line per test unit and finishes
+    with ``TALLY total=N pass=P fail=F skip=S``. Returns True (pass), False
+    (fail), or None (file absent / no TALLY — caller falls back to the
+    narrative report verdict).
     """
-    if args.strix is None:
-        print(
-            "engage: strix not found — install strix-agent or set STRIX_BIN / config strix",
-            file=sys.stderr,
-        )
-        return 2
+    if not report_path.is_file():
+        return None
+    try:
+        text = report_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    m = re.search(
+        r"^TALLY\s+total=(\d+)\s+pass=(\d+)\s+fail=(\d+)\s+skip=(\d+)",
+        text,
+        re.MULTILINE,
+    )
+    if not m:
+        return None
+    total, fails = int(m.group(1)), int(m.group(3))
+    if total == 0:
+        return None
+    return fails == 0
+
+
+def _smoke_run_image(
+    args: argparse.Namespace, image: str, run_dir: Path
+) -> bool | None:
+    """Run the smoke profile against one image; returns True/False/None.
+
+    Creates the run dir, runs the smoke-test.md profile with loop
+    continuation on context exhaustion, writes the master report, tears down
+    the sandbox. Verdict comes from the parsed smoke-report.md TALLY when
+    available, else from the narrative report.
+    """
     strix = args.strix.expanduser()
-    specialist_pack_arg = args.specialist_pack or _SMOKE_SPECIALIST_PACK
-    if specialist_pack_arg is None:
-        print(
-            "engage: specialist_pack not configured — set specialist_pack in "
-            "~/.config/wowbagger-evals/config.toml or pass --specialist-pack",
-            file=sys.stderr,
-        )
-        return 2
-    specialist_pack = specialist_pack_arg.expanduser().resolve()
+    specialist_pack = args._smoke_specialist_pack
     notify = not args.no_notify
 
-    smoke_profile = specialist_pack / "profiles" / "smoke-test.md"
-    if not smoke_profile.is_file():
-        print(
-            f"engage smoke: smoke-test.md not found: {smoke_profile}", file=sys.stderr
-        )
-        return 2
-
-    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
-    run_dir = (
-        args.output.expanduser().resolve()
-        if args.output
-        else _RUNS_DIR / "smoke" / f"smoke-{ts}"
-    )
     run_dir.mkdir(parents=True, exist_ok=True)
-
     workspace_dir = run_dir / "workspace"
     workspace_dir.mkdir(exist_ok=True)
     workspace_dir.chmod(workspace_dir.stat().st_mode | 0o777)
 
     profile_file = run_dir / "smoke-test-profile.md"
-    shutil.copy2(smoke_profile, profile_file)
+    shutil.copy2(specialist_pack / "profiles" / "smoke-test.md", profile_file)
 
-    sandbox_image = args.sandbox_image or _SANDBOX_IMAGE_DEFAULT
     strix_env: dict[str, str] = {
         "STRIX_TELEMETRY": "0",
         "SCARF_NO_ANALYTICS": "true",
@@ -1922,9 +1946,8 @@ def run_smoke(args: argparse.Namespace) -> int:
         "OPENAI_AGENTS_TRACE_INCLUDE_SENSITIVE_DATA": "0",
         "STRIX_COMPACT_ROOT_PROMPT_FILE": str(profile_file),
         "STRIX_HOME": str(_STRIX_HOME),
+        "STRIX_IMAGE": image,
     }
-    if sandbox_image:
-        strix_env["STRIX_IMAGE"] = sandbox_image
     if args.sandbox_network:
         strix_env["STRIX_DOCKER_SANDBOX_NETWORK"] = args.sandbox_network
     if args.llm:
@@ -1977,15 +2000,17 @@ def run_smoke(args: argparse.Namespace) -> int:
             instruction_file.write_text(
                 "# Smoke Test (continued)\n\n"
                 "The previous run ran out of context before completing all phases.\n"
-                "The previous run's report is at `/workspace/workspace/prev-smoke-report.md` "
-                "— read it to see what was already covered, then continue from where it left off.\n",
+                "The previous run's report is at `/workspace/workspace/prev-smoke-report.md`\n"
+                "and the per-tool progress file is already at `/workspace/workspace/smoke-report.md`\n"
+                "— read both to see what was already covered. Do NOT re-initialize\n"
+                "smoke-report.md; keep appending to it, then continue from where it\n"
+                "left off.\n",
                 encoding="utf-8",
             )
 
         _log(
             f"smoke test loop {loop_num}/{max_loops} — "
-            f"image={sandbox_image or '(strix default)'}  "
-            f"turns={args.max_turns}  output={run_dir}"
+            f"image={image}  turns={args.max_turns}  output={run_dir}"
         )
 
         stdout_log = run_dir / f"strix-loop-{loop_num:03d}.stdout.log"
@@ -2015,25 +2040,30 @@ def run_smoke(args: argparse.Namespace) -> int:
             _log(f"FAIL — strix produced no run dir (loop {loop_num})")
             _notify(
                 "Engage — smoke FAIL",
-                f"strix produced no run dir (loop {loop_num})",
+                f"{image}: strix produced no run dir (loop {loop_num})",
                 notify,
             )
             _teardown_sandbox(smoke_session_key, run_dir)
-            return 1
+            return False
 
         native_report = strix_rundir / "penetration_test_report.md"
         if not native_report.is_file():
             _log(f"FAIL — penetration_test_report.md not found (loop {loop_num})")
             _notify(
                 "Engage — smoke FAIL",
-                f"strix report not written (loop {loop_num})",
+                f"{image}: strix report not written (loop {loop_num})",
                 notify,
             )
             _teardown_sandbox(smoke_session_key, run_dir)
-            return 1
+            return False
 
         report_text = native_report.read_text(encoding="utf-8", errors="replace")
-        passed = _smoke_passed(strix_rundir)
+        # Verdict: the parsed per-tool file is the evidence of record; the
+        # narrative report is the fallback for older profiles that never
+        # wrote smoke-report.md.
+        passed = _smoke_report_verdict(workspace_dir / "smoke-report.md")
+        if passed is None:
+            passed = _smoke_passed(strix_rundir)
         exhausted = _context_exhausted(strix_rundir)
 
         master_sections.append(f"\n## Loop {loop_num}\n\n{report_text}")
@@ -2045,7 +2075,9 @@ def run_smoke(args: argparse.Namespace) -> int:
         if not exhausted or passed is False:
             break
 
-        # Context ran out — stage report for next loop and continue
+        # Context ran out — stage report for next loop and continue.
+        # smoke-report.md itself persists (bind-mounted workspace, same
+        # container) — only the narrative needs staging.
         _log(
             f"context exhausted — staging report and continuing to loop {loop_num + 1}/{max_loops}"
         )
@@ -2055,22 +2087,121 @@ def run_smoke(args: argparse.Namespace) -> int:
 
     master_path = run_dir / "smoke-master-report.md"
     master_path.write_text(
-        f"# Smoke Master Report\n\nRun: {run_dir.name}  Loops: {loop_num}\n"
+        f"# Smoke Master Report\n\nRun: {run_dir.name}  Image: {image}  Loops: {loop_num}\n"
         + "".join(master_sections)
         + "\n",
         encoding="utf-8",
     )
 
     if passed:
-        _log(f"PASS — smoke complete  report={master_path}")
-        _notify("Engage — smoke PASS", f"All tools verified — {master_path}", notify)
+        _log(f"PASS — smoke complete for {image}  report={master_path}")
+        _notify("Engage — smoke PASS", f"{image}: all tools verified — {master_path}", notify)
         _teardown_sandbox(smoke_session_key, run_dir)
-        return 0
+        return True
 
-    _log(f"FAIL — smoke failed  report={master_path}")
-    _notify("Engage — smoke FAIL", f"Failures detected — {master_path}", notify)
+    _log(f"FAIL — smoke failed for {image}  report={master_path}")
+    _notify("Engage — smoke FAIL", f"{image}: failures detected — {master_path}", notify)
     _teardown_sandbox(smoke_session_key, run_dir)
-    return 1
+    return False
+
+
+def run_smoke(args: argparse.Namespace) -> int:
+    """Launch the smoke-test specialist.
+
+    Without ``--sandbox-image`` this is a matrix run: every known image that
+    is built locally gets a smoke pass, unbuilt images are reported
+    ``SKIPPED (not built)``, and an aggregate matrix report is written. With
+    ``--sandbox-image``, a single image is smoked (previous behaviour).
+    """
+    if args.strix is None:
+        print(
+            "engage: strix not found — install strix-agent or set STRIX_BIN / config strix",
+            file=sys.stderr,
+        )
+        return 2
+    specialist_pack_arg = args.specialist_pack or _SMOKE_SPECIALIST_PACK
+    if specialist_pack_arg is None:
+        print(
+            "engage: specialist_pack not configured — set specialist_pack in "
+            "~/.config/wowbagger-evals/config.toml or pass --specialist-pack",
+            file=sys.stderr,
+        )
+        return 2
+    specialist_pack = specialist_pack_arg.expanduser().resolve()
+    if not (specialist_pack / "profiles" / "smoke-test.md").is_file():
+        print(
+            f"engage smoke: smoke-test.md not found in {specialist_pack}",
+            file=sys.stderr,
+        )
+        return 2
+    # Stash for _smoke_run_image (argparse Namespace is shared).
+    args._smoke_specialist_pack = specialist_pack
+
+    matrix = args.sandbox_image is None
+    images = [args.sandbox_image] if matrix is False else list(_SMOKE_KNOWN_IMAGES)
+
+    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+    top_dir = (
+        args.output.expanduser().resolve()
+        if args.output
+        else _RUNS_DIR / "smoke" / f"smoke-{ts}"
+    )
+
+    results: list[tuple[str, str, Path | None]] = []
+    for image in images:
+        if not _image_exists(image):
+            _log(f"smoke — {image}: SKIPPED (not built locally)")
+            results.append((image, "SKIPPED (not built)", None))
+            continue
+        image_run_dir = (
+            top_dir / image.split(":")[0].replace("wowbagger-", "")
+            if matrix
+            else top_dir
+        )
+        _log(f"smoke — {image}: starting  output={image_run_dir}")
+        try:
+            verdict = _smoke_run_image(args, image, image_run_dir)
+        except EngageError as exc:
+            if not matrix:
+                raise  # single-image mode: propagate (existing contract)
+            _log(f"smoke — {image}: error: {exc}")
+            verdict = None
+        results.append(
+            (
+                image,
+                "PASS" if verdict else "FAIL" if verdict is False else "UNCLEAR",
+                image_run_dir,
+            )
+        )
+
+    top_dir.mkdir(parents=True, exist_ok=True)
+    if matrix:
+        rows = [
+            f"| {image} | {verdict} | {d.name if d else '—'} |"
+            for image, verdict, d in results
+        ]
+        green = sum(1 for _, v, _ in results if v == "PASS")
+        built = sum(1 for _, v, _ in results if v != "SKIPPED (not built)")
+        matrix_path = top_dir / "smoke-matrix-report.md"
+        matrix_path.write_text(
+            "# Smoke Matrix Report\n\n"
+            f"Run: {top_dir.name}  Date: {datetime.now(UTC).isoformat()}\n\n"
+            "| Image | Verdict | Run dir |\n"
+            "|-------|---------|---------|\n"
+            + "\n".join(rows)
+            + f"\n\n**Overall:** {green}/{built} built images green, "
+            f"{len(results) - built} skipped (not built)\n",
+            encoding="utf-8",
+        )
+        _log(f"matrix report: {matrix_path}")
+
+    ran = [r for r in results if r[1] != "SKIPPED (not built)"]
+    if not ran:
+        _log("smoke — no images built locally; nothing to do")
+        return 2
+    if any(r[1] in ("FAIL", "UNCLEAR") for r in ran):
+        return 1
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -3258,7 +3389,11 @@ examples:
     _add_orchestrate_args(orch_p)
     smoke_p = sub.add_parser(
         "smoke",
-        help="verify every tool in the sandbox image (one-shot, no engagement needed)",
+        help=(
+            "verify every tool in the sandbox image(s) (one-shot, no engagement "
+            "needed). Without --sandbox-image this smokes every known image that "
+            "is built locally (matrix) and skips unbuilt ones."
+        ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     _add_smoke_args(smoke_p)
