@@ -119,11 +119,11 @@ TOOLS=(
   testssl padbuster caido-cli
 )
 case "$VARIANT" in
-  re)       TOOLS+=(r2 checksec binwalk afl-fuzz gdb ltrace strace ghidra-headless hashcat) ;;
+  re)       TOOLS+=(r2 checksec binwalk afl-fuzz gdb ltrace strace ghidra-headless hashcat codeql) ;;
   browser)  TOOLS+=(chromium agent-browser) ;;
   cloud)    TOOLS+=(aws kubectl pacu scoutsuite) ;;
   protocol) TOOLS+=(grpcurl websocat redis-cli ldapsearch swaks mosquitto_pub) ;;
-  static)   TOOLS+=(semgrep bandit gitleaks trivy codeql govulncheck sg) ;;
+  static)   TOOLS+=(semgrep bandit gitleaks trivy govulncheck sg) ;;
 esac
 
 MISSING=()
@@ -135,7 +135,10 @@ if [[ ${#MISSING[@]} -eq 0 ]]; then
   ok "Phase 1 — all ${#TOOLS[@]} required tools present ($VARIANT)"
 else
   fail "Phase 1" "missing required tools: ${MISSING[*]}"
-  echo "Do not proceed until all required tools are present"
+  # Missing required tools are a build defect this pass cannot resolve.
+  # Do NOT loop, retry, or attempt to install anything — go straight to
+  # Phase 8 (Final Report) so the TALLY carries the verdict.
+  echo "Go directly to Phase 8 — write the TALLY and finish."
 fi
 ```
 

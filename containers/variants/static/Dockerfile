@@ -46,9 +46,11 @@ RUN --mount=type=cache,target=/home/pentester/.npm \
     chown -R pentester:pentester /home/pentester/.npm-global
 
 ARG GO_GOVULNCHECK_VERSION=v1.10.0
+# GOBIN=/usr/local/bin: a plain `go install` as root lands in /root/go/bin,
+# which the pentester runtime user cannot read.
 RUN --mount=type=cache,target=/root/go/pkg/mod \
     go telemetry off && \
-    go install -v golang.org/x/vuln/cmd/govulncheck@${GO_GOVULNCHECK_VERSION}
+    GOBIN=/usr/local/bin go install -v golang.org/x/vuln/cmd/govulncheck@${GO_GOVULNCHECK_VERSION}
 
 # Pinned like the base: GitHub-API-latest would otherwise change on every
 # upstream release.
