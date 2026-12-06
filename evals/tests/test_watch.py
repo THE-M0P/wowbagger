@@ -770,9 +770,7 @@ def test_newest_run_dir_picks_newest(tmp_path: Path) -> None:
     t0 = 1_000_000.0
     _make_run(tmp_path, "smoke/smoke-20260101T000000/sandbox", t0)
     _make_run(tmp_path, "smoke/smoke-20260102T000000/sandbox", t0 + 100)
-    _make_run(
-        tmp_path, "engagements/example.com/chain-001", t0 + 200
-    )
+    _make_run(tmp_path, "engagements/example.com/chain-001", t0 + 200)
     newest = watch._newest_run_dir(tmp_path)
     assert newest == tmp_path / "engagements" / "example.com" / "chain-001"
 

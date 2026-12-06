@@ -1916,7 +1916,9 @@ def _discover_smoke_images() -> list[str]:
         repo, _, tag = line.rpartition(":")
         if not tag:
             continue
-        if (repo == "wowbagger" or repo.startswith("wowbagger-")) and line not in images:
+        if (
+            repo == "wowbagger" or repo.startswith("wowbagger-")
+        ) and line not in images:
             images.append(line)
     known = [i for i in images if i in _SMOKE_KNOWN_IMAGES]
     extras = sorted(i for i in images if i not in _SMOKE_KNOWN_IMAGES)
@@ -2129,12 +2131,18 @@ def _smoke_run_image(
 
     if passed:
         _log(f"PASS — smoke complete for {image}  report={master_path}")
-        _notify("Engage — smoke PASS", f"{image}: all tools verified — {master_path}", notify)
+        _notify(
+            "Engage — smoke PASS",
+            f"{image}: all tools verified — {master_path}",
+            notify,
+        )
         _teardown_sandbox(smoke_session_key, run_dir)
         return True
 
     _log(f"FAIL — smoke failed for {image}  report={master_path}")
-    _notify("Engage — smoke FAIL", f"{image}: failures detected — {master_path}", notify)
+    _notify(
+        "Engage — smoke FAIL", f"{image}: failures detected — {master_path}", notify
+    )
     _teardown_sandbox(smoke_session_key, run_dir)
     return False
 
