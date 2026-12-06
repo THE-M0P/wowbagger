@@ -1953,7 +1953,7 @@ def _smoke_report_verdict(report_path: Path) -> bool | None:
 
 
 def _smoke_run_image(
-    args: argparse.Namespace, image: str, run_dir: Path
+    args: argparse.Namespace, image: str, run_dir: Path, final_notify: bool = True
 ) -> bool | None:
     """Run the smoke profile against one image; returns True/False/None.
 
@@ -1961,6 +1961,10 @@ def _smoke_run_image(
     continuation on context exhaustion, writes the master report, tears down
     the sandbox. Verdict comes from the parsed smoke-report.md TALLY when
     available, else from the narrative report.
+
+    ``final_notify=False`` (matrix mode) suppresses the per-image PASS toast
+    — the orchestrator sends one summary at the end. FAIL toasts always fire:
+    a failing image is worth knowing about immediately.
     """
     strix = args.strix.expanduser()
     specialist_pack = args._smoke_specialist_pack
@@ -2134,7 +2138,7 @@ def _smoke_run_image(
         _notify(
             "Engage — smoke PASS",
             f"{image}: all tools verified — {master_path}",
-            notify,
+            notify and final_notify,
         )
         _teardown_sandbox(smoke_session_key, run_dir)
         return True
@@ -2202,7 +2206,9 @@ def run_smoke(args: argparse.Namespace) -> int:
         )
         _log(f"smoke — {image}: starting  output={image_run_dir}")
         try:
-            verdict = _smoke_run_image(args, image, image_run_dir)
+            verdict = _smoke_run_image(
+                args, image, image_run_dir, final_notify=not matrix
+            )
         except EngageError as exc:
             if not matrix:
                 raise  # single-image mode: propagate (existing contract)
@@ -2236,6 +2242,16 @@ def run_smoke(args: argparse.Namespace) -> int:
             encoding="utf-8",
         )
         _log(f"matrix report: {matrix_path}")
+        # One summary toast for the whole matrix (per-image PASS toasts are
+        # suppressed; FAIL toasts already fired per image).
+        failed = [img for img, v, _ in results if v in ("FAIL", "UNCLEAR")]
+        _notify(
+            "Engage — smoke " + ("PASS" if not failed else "FAIL"),
+            f"{green}/{built} images green"
+            + (f"; failed: {', '.join(failed)}" if failed else "")
+            + f" — {matrix_path}",
+            not args.no_notify,
+        )
 
     ran = [r for r in results if r[1] != "SKIPPED (not built)"]
     if not ran:
