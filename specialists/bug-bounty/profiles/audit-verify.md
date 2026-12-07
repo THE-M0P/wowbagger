@@ -107,7 +107,7 @@ Call `finish_scan`. The summary field should list:
 - Keep all commands bounded with `| head -20` or similar
 - Use targeted source reads: `sed -n 'START,ENDp' /workspace/codebase/path/to/file`
 - For HTTP proof, capture status and body: `curl -i -sS -X METHOD URL -H '...' -d '...'`
-- Write the updated master-report.md using `exec_command` with a heredoc (`cat > /workspace/engagement/master-report.md <<'EOF' ... EOF`). Write the full file in one shot — do not patch incrementally. Do not use `apply_patch` or `write_file` for this file.
+- Write the updated master-report.md using `exec_command` with a heredoc (`cat > /workspace/engagement/master-report.md <<'EOF' ... EOF`). Write the full file in one shot — do not patch incrementally. Do not use `apply_patch` for this file.
 - Total turns should be 20–30. If approaching the turn budget before finishing, prioritise pending findings over anomalies.
 
 ---
