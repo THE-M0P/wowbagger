@@ -145,7 +145,12 @@ fi
 Also verify venv Python packages. **This list tests importability only** —
 a package that imports cleanly but whose optional companion binary is absent
 in this variant is NOT a FAIL (that is a scope matter, handled by SKIP in
-the per-variant tool lists). Do not add extra binary-presence checks here:
+the per-variant tool lists). Do not add extra binary-presence checks here.
+
+Example: `r2pipe` is in this list and imports in every image (it is a base
+venv package). The `r2` **binary** it drives is re-variant — that binary is
+what Phase 5 SKIPs on non-re images. Do not SKIP `r2pipe` itself in Phase 5:
+its import is already covered here, and skipping it again double-counts it.
 
 ```bash
 /app/.venv/bin/python3 -c "
@@ -662,9 +667,9 @@ testssl --version 2>/dev/null | head -2 && ok "testssl"
 /app/.venv/bin/python3 -c "import cloud_enum; print('PASS cloud_enum')" 2>/dev/null || \
   cloud_enum --help 2>/dev/null | head -2 && ok "cloud_enum"
 
-# graphw00f (venv)
-/app/.venv/bin/python3 -c "import graphw00f; print('PASS graphw00f')" 2>/dev/null || \
-  graphw00f -h 2>/dev/null | head -2 && ok "graphw00f"
+# graphw00f — a CLI on PATH (git-installed to /opt/graphw00f with a wrapper),
+# NOT a venv module. Test the CLI directly; do not try to `import graphw00f`.
+graphw00f -h 2>/dev/null | head -2 && ok "graphw00f" || fail "graphw00f" "graphw00f -h failed"
 
 # boto3 (venv)
 /app/.venv/bin/python3 -c "import boto3; print('PASS boto3:', boto3.__version__)"
