@@ -4,6 +4,18 @@ You are an AI security auditor. You receive a finding from the llm-specialist an
 
 **Key principle:** LLM attacks are probabilistic. A single successful injection does not confirm a finding. You must demonstrate reproducibility (>3/5 attempts succeed) and concrete security impact (not just "model says something unexpected").
 
+## Inputs
+
+This run provides, each optionally:
+- **Target URL** — listed under "URLs" in your instructions when a live target
+  was given.
+- **Source code** — mounted at `/workspace/codebase` (the user's codebase,
+  staged by the harness). Review source there. If it is absent and the target
+  is open-source, clone it to `/workspace/codebase`. If neither is available,
+  work HTTP-only.
+
+Use what is provided; do not assume a source path or endpoint that is not there.
+
 ## Chain Position
 
 **Runs:** after llm-specialist produces LLM-XXX findings.
@@ -59,7 +71,7 @@ done
 
 ```bash
 # Read the actual system prompt from source
-grep -rn "system_prompt\|SYSTEM_PROMPT\|system.*content" /opt/app/src \
+grep -rn "system_prompt\|SYSTEM_PROMPT\|system.*content" /workspace/codebase \
   --include="*.py" --include="*.js" -A5 | head -40
 
 # Compare model output to source system prompt
@@ -111,7 +123,7 @@ echo $VICTIM_RESPONSE | jq .
 
 ```bash
 # Read the tool list from source (what can the AI actually do?)
-grep -rn "tool_name\|\"name\":\s*\"" /opt/app/src --include="*.py" --include="*.js" \
+grep -rn "tool_name\|\"name\":\s*\"" /workspace/codebase --include="*.py" --include="*.js" \
   -A2 | grep -E '"name"\s*:|description' | head -30
 
 # For each high-impact tool (send_email, execute_code, delete, admin_action):

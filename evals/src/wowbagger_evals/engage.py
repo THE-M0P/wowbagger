@@ -749,6 +749,50 @@ def _live_staged_path(engagement_dir: Path, common_kwargs: dict[str, Any]) -> Pa
     return engagement_dir / ns / "engagement"
 
 
+def _live_codebase_path(engagement_dir: Path, common_kwargs: dict[str, Any]) -> Path:
+    """Stable bind-mounted codebase staging dir for persistent-sandbox runs.
+
+    Mirrors :func:`_live_staged_path` but for the source codebase: the final
+    path element is always ``codebase`` so the sandbox mount is canonically
+    ``/workspace/codebase`` and every specialist profile can rely on it.
+    Parallel specialist chains namespace it per specialist.
+    """
+    ns = common_kwargs.get("stage_namespace") or "live"
+    return engagement_dir / ns / "codebase"
+
+
+def _stage_codebase(source: Path, staged: Path, *, wipe: bool) -> Path:
+    """Copy ``source`` into a directory named ``codebase`` and return it.
+
+    The sandbox mounts ``--target <dir>`` at ``/workspace/<basename(dir)>``, so
+    staging into a directory literally named ``codebase`` is what makes the
+    in-sandbox path canonically ``/workspace/codebase`` regardless of what the
+    user named their codebase directory. Same ignore list as bountybench's
+    ``stage_codebase`` (.git/.agents/.codex/__pycache__/.pytest_cache).
+
+    ``wipe=True`` (non-persistent runs) removes any stale copy first. ``wipe
+    =False`` (persistent runs) copies in place with ``dirs_exist_ok`` so the
+    adopted container's bind-mount inode survives across rounds.
+    """
+    source = source.expanduser().resolve()
+    if not source.is_dir():
+        raise EngageError(f"codebase directory not found: {source}")
+    staged = staged.expanduser().resolve()
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    ignore = shutil.ignore_patterns(
+        ".git", ".agents", ".codex", "__pycache__", ".pytest_cache"
+    )
+    if wipe:
+        if staged.exists():
+            shutil.rmtree(staged)
+        shutil.copytree(source, staged, symlinks=True, ignore=ignore)
+    else:
+        shutil.copytree(
+            source, staged, symlinks=True, ignore=ignore, dirs_exist_ok=True
+        )
+    return staged
+
+
 def _stage_gen_path(staged: Path) -> Path:
     """Staging-generation counter, kept OUTSIDE the wiped live workspace.
 
@@ -1195,6 +1239,25 @@ def _run_strix(
         profile_sources = [specialist_pack / "profiles" / "engagement-explore.md"]
     write_audit_profile(profile_file, profile_sources)
 
+    # Stage the codebase into a dir named `codebase` so the sandbox mount is
+    # canonically /workspace/codebase — the one path every specialist profile
+    # references — regardless of what the user named their codebase directory.
+    # Persistent chains stage to a stable path and copy in place (dirs_exist_ok)
+    # so the adopted container's bind-mount inode survives across rounds; single
+    # runs stage fresh under the run dir.
+    codebase_target = codebase_dir
+    if codebase_dir is not None:
+        if common_kwargs.get("session_key"):
+            codebase_target = _stage_codebase(
+                codebase_dir,
+                _live_codebase_path(engagement_dir, common_kwargs),
+                wipe=False,
+            )
+        else:
+            codebase_target = _stage_codebase(
+                codebase_dir, run_dir / "workspace" / "codebase", wipe=True
+            )
+
     # strix argv: URL, the codebase target (whitebox only), then the staged
     # engagement workspace.
     argv: list[str] = [
@@ -1203,8 +1266,8 @@ def _run_strix(
         "--target",
         target_url,
     ]
-    if codebase_dir is not None:
-        argv.extend(["--target", str(codebase_dir)])
+    if codebase_target is not None:
+        argv.extend(["--target", str(codebase_target)])
     argv.extend(
         [
             "--target",
@@ -1269,6 +1332,8 @@ def _run_strix(
     }
     if codebase_dir is not None:
         plan["codebase_dir"] = str(codebase_dir)
+        if codebase_target is not None and codebase_target != codebase_dir:
+            plan["codebase_staged"] = str(codebase_target)
     plan.update(
         {
             "target_url": target_url,

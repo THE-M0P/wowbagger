@@ -887,9 +887,13 @@ def test_run_strix_wrappers_differ_only_in_codebase_and_labels(
     assert wb["codebase_dir"] == str(codebase)
     assert wb["status"] == "completed"
     argv = argvs[0]
-    # URL, codebase, then the staged engagement workspace.
+    # URL, the staged codebase, then the staged engagement workspace. The
+    # codebase is staged into a dir named `codebase` so the sandbox mount is
+    # canonically /workspace/codebase regardless of the source dir name.
     assert argv[2:4] == ["--target", "http://example.com"]
-    assert argv[4:6] == ["--target", str(codebase)]
+    staged_codebase = eng / "run-001-explore" / "workspace" / "codebase"
+    assert argv[4:6] == ["--target", str(staged_codebase)]
+    assert staged_codebase.name == "codebase"
     assert argv[6:8] == ["--target", str(wb["staged_engagement_dir"])]
 
     tt = engage._build_and_run_target(
@@ -982,3 +986,80 @@ def test_join_prewarm_budget_expiry():
     assert time.monotonic() - started < 2
     ev.set()
     t.join()
+
+
+# ---------------------------------------------------------------------------
+# Canonical codebase staging: the sandbox mount is always /workspace/codebase
+# ---------------------------------------------------------------------------
+
+
+def test_stage_codebase_uses_canonical_basename(tmp_path):
+    """_stage_codebase copies into a dir named `codebase` so the sandbox mount
+    is canonically /workspace/codebase regardless of the source dir name, and
+    applies the same ignore list as bountybench."""
+    src = tmp_path / "my-weird-app-name"
+    (src / "app").mkdir(parents=True)
+    (src / "app" / "main.py").write_text("print(1)\n")
+    (src / ".git").mkdir()
+    (src / ".git" / "config").write_text("gitconfig\n")
+    (src / "__pycache__").mkdir()
+    (src / "__pycache__" / "x.pyc").write_text("bytez\n")
+
+    staged = engage._stage_codebase(
+        src, tmp_path / "run" / "workspace" / "codebase", wipe=True
+    )
+
+    assert staged.name == "codebase"
+    assert (staged / "app" / "main.py").read_text() == "print(1)\n"
+    assert not (staged / ".git").exists()
+    assert not (staged / "__pycache__").exists()
+
+
+def test_stage_codebase_wipe_false_copies_in_place(tmp_path):
+    """Persistent mode (wipe=False) copies into the existing dir without
+    removing it, so the adopted container's bind-mount inode survives; a
+    re-stage picks up files added to the source."""
+    src = tmp_path / "app"
+    (src).mkdir()
+    (src / "main.py").write_text("v1\n")
+    staged = tmp_path / "live" / "codebase"
+
+    engage._stage_codebase(src, staged, wipe=False)
+    inode_before = staged.stat().st_ino
+
+    (src / "added.py").write_text("v2\n")
+    engage._stage_codebase(src, staged, wipe=False)
+
+    assert staged.stat().st_ino == inode_before  # dir not replaced
+    assert (staged / "main.py").read_text() == "v1\n"
+    assert (staged / "added.py").read_text() == "v2\n"
+
+
+def test_stage_codebase_wipe_true_replaces_stale(tmp_path):
+    """Non-persistent mode (wipe=True) removes a stale copy first."""
+    src = tmp_path / "app"
+    (src).mkdir()
+    (src / "main.py").write_text("fresh\n")
+    staged = tmp_path / "run" / "workspace" / "codebase"
+    staged.mkdir(parents=True)
+    (staged / "stale.py").write_text("old\n")
+
+    engage._stage_codebase(src, staged, wipe=True)
+
+    assert not (staged / "stale.py").exists()
+    assert (staged / "main.py").read_text() == "fresh\n"
+
+
+def test_live_codebase_path_is_stable_and_namespaced(tmp_path):
+    """_live_codebase_path mirrors _live_staged_path but ends in `codebase`,
+    is stable across calls, and honours the per-specialist namespace."""
+    eng = tmp_path / "engagement"
+    p1 = engage._live_codebase_path(eng, {})
+    p2 = engage._live_codebase_path(eng, {})
+    assert p1 == p2
+    assert p1.name == "codebase"
+    assert p1.parent.name == "live"
+
+    pns = engage._live_codebase_path(eng, {"stage_namespace": "auth-chain"})
+    assert pns.name == "codebase"
+    assert pns.parent.name == "auth-chain"

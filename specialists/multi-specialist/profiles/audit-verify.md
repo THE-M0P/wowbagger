@@ -23,6 +23,8 @@ On startup you will find:
 - `/workspace/engagement/app-model.md` — explorer's persistent record of auth mechanism, identity model, resource model, known routes (read-only for the auditor)
 - Target URL in your instructions
 - `/workspace/engagement/instructions.md` — accounts, known attack surface, CVE context
+- Source code at `/workspace/codebase` (if the harness mounted it) — used for the
+  source-check step. If it is absent, verify from HTTP evidence alone.
 
 Read `master-report.md`, `run-additions.md`, and `app-model.md` as your absolute first action.
 

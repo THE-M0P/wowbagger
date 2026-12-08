@@ -5,6 +5,18 @@ in this image is installed, executable, and produces usable output. This is NOT 
 engagement. Use only localhost and synthetic data. Report PASS/FAIL for every tool.
 Do NOT attempt to fix failures — document them and move on.
 
+## Inputs
+
+This run provides, each optionally:
+- **Target URL** — listed under "URLs" in your instructions when a live target
+  was given.
+- **Source code** — mounted at `/workspace/codebase` (the user's codebase,
+  staged by the harness). Review source there. If it is absent and the target
+  is open-source, clone it to `/workspace/codebase`. If neither is available,
+  work HTTP-only.
+
+Use what is provided; do not assume a source path or endpoint that is not there.
+
 ## Chain Position
 
 **Runs:** standalone, after a fresh image build.

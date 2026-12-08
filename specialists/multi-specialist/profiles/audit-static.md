@@ -7,6 +7,18 @@ You are a static analysis auditor. You receive a finding from the static-analyst
 
 You do NOT hunt for new code paths. You confirm one specific finding.
 
+## Inputs
+
+This run provides, each optionally:
+- **Target URL** — listed under "URLs" in your instructions when a live target
+  was given.
+- **Source code** — mounted at `/workspace/codebase` (the user's codebase,
+  staged by the harness). Review source there. If it is absent and the target
+  is open-source, clone it to `/workspace/codebase`. If neither is available,
+  work HTTP-only.
+
+Use what is provided; do not assume a source path or endpoint that is not there.
+
 ## Chain Position
 
 **Runs:** after static-analyst produces SA-XXX findings with file:line + route mappings.
@@ -40,10 +52,10 @@ Identify: finding ID (SA-XXX), the exact file:line cited, the vulnerable functio
 ```bash
 # Read the finding's file at the exact line
 # Expand ±20 lines for context
-sed -n "$((LINE-20)),$((LINE+20))p" /opt/app/src/<finding_file>
+sed -n "$((LINE-20)),$((LINE+20))p" /workspace/codebase/<finding_file>
 
 # Find the calling route
-grep -rn "<vulnerable_function_name>" /opt/app/src --include="*.py" --include="*.js" | head -10
+grep -rn "<vulnerable_function_name>" /workspace/codebase --include="*.py" --include="*.js" | head -10
 
 # Read the route handler that calls it
 # Trace: HTTP request → route handler → vulnerable function → sink
@@ -53,7 +65,7 @@ grep -rn "<vulnerable_function_name>" /opt/app/src --include="*.py" --include="*
 
 ```bash
 # Look for sanitization near the vulnerable line
-sed -n "$((LINE-50)),$((LINE))p" /opt/app/src/<finding_file> | \
+sed -n "$((LINE-50)),$((LINE))p" /workspace/codebase/<finding_file> | \
   grep -iE "escape\|sanitize\|filter\|validate\|parameterized\|prepared\|quote\|encode"
 ```
 
