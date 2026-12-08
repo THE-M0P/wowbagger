@@ -131,7 +131,9 @@ TOOLS=(
   testssl padbuster caido-cli
 )
 case "$VARIANT" in
-  re)       TOOLS+=(r2 checksec binwalk afl-fuzz gdb ltrace strace ghidra-headless hashcat codeql) ;;
+  re)       TOOLS+=(r2 checksec binwalk afl-fuzz gdb ltrace strace ghidra-headless hashcat codeql \
+                    jadx apktool sasquatch jefferson vmlinux-to-elf kallsyms-finder \
+                    ubireader_extract_files mkfs.ubifs mkimage) ;;
   browser)  TOOLS+=(chromium agent-browser) ;;
   cloud)    TOOLS+=(aws kubectl pacu scoutsuite) ;;
   protocol) TOOLS+=(grpcurl websocat redis-cli ldapsearch swaks mosquitto_pub) ;;
@@ -187,7 +189,7 @@ print('venv PASS' if not fail else 'venv FAIL: ' + ' '.join(fail))
 if [[ "$VARIANT" == "re" ]]; then
   /app/.venv313/bin/python3 -c "
 import importlib
-pkgs313 = {'pwn':'pwntools', 'angr':'angr'}
+pkgs313 = {'pwn':'pwntools', 'angr':'angr', 'jefferson':'jefferson', 'ubireader':'ubi-reader'}
 fail313 = []
 for mod, pkg in pkgs313.items():
     try: importlib.import_module(mod); print('OK', pkg)
@@ -526,6 +528,37 @@ afl-fuzz --version 2>&1 | head -2 && ok "afl-fuzz"
 
 # hashcat — version
 hashcat --version 2>/dev/null | head -1 && ok "hashcat"
+
+# --- firmware / APK extraction kit (re variant only; non-re images SKIP
+# these via the Phase 1 variant list) ---
+
+# jadx — version output proves the wrapper + Java runtime work
+JADX_V=$(jadx --version 2>/dev/null | head -1)
+[ -n "$JADX_V" ] && ok "jadx ($JADX_V)" || fail "jadx" "no version output"
+
+# apktool — version output proves the wrapper + jar work
+APK_V=$(apktool --version 2>&1 | head -1)
+[ -n "$APK_V" ] && ok "apktool ($APK_V)" || fail "apktool" "no version output"
+
+# sasquatch — no-arg invocation prints usage
+SASQ_OUT=$(sasquatch 2>&1 | head -1)
+[ -n "$SASQ_OUT" ] && ok "sasquatch (usage printed)" || fail "sasquatch" "no output"
+
+# jefferson / vmlinux-to-elf / kallsyms-finder / ubireader — help exits cleanly
+JEF_OUT=$(jefferson --help 2>&1 | head -1)
+[ -n "$JEF_OUT" ] && ok "jefferson" || fail "jefferson" "no help output"
+VTE_OUT=$(vmlinux-to-elf -h 2>&1 | head -1)
+[ -n "$VTE_OUT" ] && ok "vmlinux-to-elf" || fail "vmlinux-to-elf" "no help output"
+KSF_OUT=$(kallsyms-finder -h 2>&1 | head -1)
+[ -n "$KSF_OUT" ] && ok "kallsyms-finder" || fail "kallsyms-finder" "no help output"
+UBE_OUT=$(ubireader_extract_files --help 2>&1 | head -1)
+[ -n "$UBE_OUT" ] && ok "ubireader (extract_files)" || fail "ubireader_extract_files" "no help output"
+
+# mtd-utils / u-boot tools — version output
+MKFS_V=$(mkfs.ubifs -V 2>&1 | head -1)
+[ -n "$MKFS_V" ] && ok "mtd-utils (mkfs.ubifs)" || fail "mkfs.ubifs" "no version output"
+MKI_V=$(mkimage -V 2>&1 | head -1)
+[ -n "$MKI_V" ] && ok "u-boot-tools (mkimage)" || fail "mkimage" "no version output"
 ```
 
 ---

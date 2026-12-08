@@ -190,8 +190,8 @@ the exact replay commands and what "confirmed if" looks like.>
   `recon-specialist.md`, `binary-re.md`, `static-analyst.md`); auditor =
   `audit-<domain>.md`.
 - **Finding ID prefixes (as actually used):** `AUTH-`, `AUTHZ-`, `SA-` (static),
-  `BINRE-`, `INFRA-` (cloud), `PROTO-`, `LLM-`, `RECON-`, `INJ-` (injection).
-  The auditor reuses the explorer's prefix.
+  `BINRE-`, `INFRA-` (cloud), `PROTO-`, `LLM-`, `RECON-`, `INJ-` (injection),
+  `DEC-` (decompile). The auditor reuses the explorer's prefix.
 - **`specialists.json` entry:** each specialist is a key with `explorer`,
   `auditor`, `description`, `covers`, `triggers`, `trigger_spec`, `image`. The
   `trigger_spec` (`{any, all, none, always, depends_on}`) is what the orchestrator

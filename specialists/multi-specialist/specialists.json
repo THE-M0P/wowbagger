@@ -139,6 +139,30 @@
     },
     "image": "re"
   },
+  "decompile": {
+    "explorer": "profiles/decompile-specialist.md",
+    "auditor": "profiles/audit-decompile.md",
+    "description": "Looping producer: fully decompiles an APK/firmware/binary artifact into a navigable source tree (jadx/apktool/Ghidra/sasquatch/binwalk), tracks completion in a manifest, audits its own counts",
+    "covers": [
+      "artifact decompilation (APK, firmware, bare binary)",
+      "recovered-source recovery (DEX to Java, squashfs/JFFS2/UBIFS extraction, kernel symbol recovery)",
+      "decomposition inventory + completion tracking"
+    ],
+    "triggers": "artifact input (--artifact), or binary:apk / binary:firmware / binary:dex / binary:elf signals on the staged artifact",
+    "trigger_spec": {
+      "any": [
+        "binary:apk",
+        "binary:firmware",
+        "binary:dex",
+        "binary:elf"
+      ],
+      "all": [],
+      "none": [],
+      "always": false,
+      "depends_on": []
+    },
+    "image": "re"
+  },
   "cloud": {
     "explorer": "profiles/infra-cloud.md",
     "auditor": "profiles/audit-cloud.md",
