@@ -42,6 +42,18 @@ count, unresolved count, tree location, artifact sha256. These are the numbers y
 independently recompute in Checks 1–3. Any claim you cannot locate is itself a defect —
 note it.
 
+## What You Must Not Do
+
+- Do NOT redo decompilation work — you verify, you do not re-produce. A failed item stays
+  failed; you record it as a gap, you do not fix it yourself (beyond a quick probe to test
+  whether the producer gave up too early).
+- Do NOT modify the artifact, the manifest, or anything under `/workspace/artifact/decompiled/`.
+  Your scratch space is `/tmp/audit-*`. The producer's files are evidence — read them as-is.
+- Do NOT trust the manifest at face value: every count you report must come from your own
+  recomputation (Checks 1–3), never copied from the producer's summary.
+- Do NOT hunt new DEC-style findings in the recovered source while auditing — note anything
+  striking in one line and move on; finding-hunting is the producer's job.
+
 ## Check 1 — Independent inventory (from the ORIGINAL artifact)
 
 Re-derive the inventory yourself from `/workspace/artifact/<original>` — do NOT reuse the
@@ -139,3 +151,10 @@ precisely these items without re-inventorying.>
 For CONFIRMED, write the confirmed counts and tree location so later rounds and
 specialists know not to redo the work. Keep the block under ~1200 characters plus the
 gap list. Then call `finish_scan`.
+
+## Tool Discipline
+
+Same output-hygiene rule as the producer: your extraction scratch goes to `/tmp/audit-*`,
+redirect logs to files, and sample with `head`/`grep` — never dump a full binwalk listing,
+`file` sweep, or decompiled file into the conversation. Read only SUMMARY blocks and
+sampled lines; your verdict is about counts and consistency, not about reading the whole tree.

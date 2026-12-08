@@ -41,9 +41,13 @@ tree; the orchestrator and audit-decompile read your progress signals and manife
 
 **Before starting**, read `/workspace/engagement/master-report.md`. Know what is already
 confirmed, ruled out, and open as leads. Do not re-investigate confirmed or ruled-out
-surfaces. **Then check for `/workspace/artifact/decompile-manifest.json`**: if it exists,
-a previous round started this work — load its statuses, resume from the first non-`done`
-item, and do NOT restart or redo `done` items.
+surfaces. Check the `## Leads` section — unresolved items a previous round left there are
+your priority work order; pursue them before re-inventorying. Read the staged
+`/workspace/engagement/run-additions.md` template to understand the format you will write.
+
+**Then check for `/workspace/artifact/decompile-manifest.json`**: if it exists, a previous
+round started this work — load its statuses, resume from the first non-`done` item, and do
+NOT restart or redo `done` items.
 
 ---
 
@@ -182,6 +186,12 @@ kallsyms-finder <kernel-blob>   # if symbol recovery is ambiguous
 running low, stop mid-loop cleanly — the manifest makes the next round resume exactly
 here. That is the whole point of the manifest.
 
+**Turn budget note:** Ghidra auto-analysis takes MINUTES per binary (bigger for kernels);
+jadx on a large APK can take a minute or more. Do not try to finish everything in one
+round and do not stall waiting on one job — run one binary at a time, update the manifest
+after each, and let the loop span rounds. A round that completes three items and stops
+cleanly is a good round.
+
 ## Phase 3 — Completion check (the loop's exit test)
 
 Recount from the manifest and filesystem — do not trust memory or earlier summaries:
@@ -202,6 +212,27 @@ signal with those counts as evidence and call `finish_scan`. If recovered source
 security-relevant material, write `DEC-XXX` findings (below) first.
 
 ---
+
+## Tool-Call Discipline
+
+**Output hygiene — the rule that keeps this specialist alive:** raw tool output will
+saturate the context window. Never `cat` a full log, listing, or decompiled file into the
+conversation. Write everything to files under `/workspace/artifact/_work/` and sample:
+
+```bash
+WORK=/workspace/artifact/_work; mkdir -p "$WORK"
+binwalk -e -C /workspace/artifact/_extract "$ARTIFACT" > "$WORK/binwalk.log" 2>&1
+head -40 /workspace/artifact/_work/binwalk.log          # sample, don't dump
+apktool d ... > /workspace/artifact/_work/apktool.log 2>&1; tail -5 "$WORK/apktool.log"
+jadx -d ... > /workspace/artifact/_work/jadx.log 2>&1; grep -ciE "error|warn" "$WORK/jadx.log"
+```
+
+- For Ghidra runs, read only the SUMMARY block the post-script writes (failed/unresolved
+counts) — not the decompiled `.c` itself. Inspect a decompiled file with
+  `head -60 <out.c>` when you need to judge quality.
+- `binwalk -e` prints a full signature listing; redirect it and read the first screen.
+- When a command produces more than ~50 lines of output, that is a signal to redirect and
+  grep, not to read.
 
 ## Finding Criteria (optional for this specialist)
 
@@ -268,4 +299,5 @@ ubinize -o test.ubi test.ubi.cfg && ubireader_extract_files test.ubi
 ## Final Step — Call `finish_scan`
 
 Summary: artifact kind, manifest counts (total/done/unresolved), tree location, what is
-still unresolved and why, any DEC- findings written. Keep it under ~1800 characters.
+still unresolved and why, any DEC- findings written. **Keep `technical_analysis` under
+800 characters** — exceeding ~1800 characters causes a hard failure.
