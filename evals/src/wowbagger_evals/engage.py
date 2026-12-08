@@ -779,6 +779,18 @@ def _live_codebase_path(engagement_dir: Path, common_kwargs: dict[str, Any]) -> 
     return engagement_dir / ns / "codebase"
 
 
+def _live_artifact_path(engagement_dir: Path, common_kwargs: dict[str, Any]) -> Path:
+    """Stable bind-mounted artifact staging dir for persistent-sandbox runs.
+
+    Mirrors :func:`_live_codebase_path` but for the artifact: the final path
+    element is always ``artifact`` so the sandbox mount is canonically
+    ``/workspace/artifact`` and the decompile-style specialists can rely on it.
+    Parallel specialist chains namespace it per specialist.
+    """
+    ns = common_kwargs.get("stage_namespace") or "live"
+    return engagement_dir / ns / "artifact"
+
+
 def _stage_codebase(source: Path, staged: Path, *, wipe: bool) -> Path:
     """Copy ``source`` into a directory named ``codebase`` and return it.
 
@@ -808,6 +820,30 @@ def _stage_codebase(source: Path, staged: Path, *, wipe: bool) -> Path:
         shutil.copytree(
             source, staged, symlinks=True, ignore=ignore, dirs_exist_ok=True
         )
+    return staged
+
+
+def _stage_artifact(source: Path, staged: Path, *, wipe: bool) -> Path:
+    """Wrap a single artifact file in a directory and return that directory.
+
+    strix's ``--target`` only mounts directories — a bare file (``.apk``,
+    firmware blob) raises "Path exists but is not a directory" — so the artifact
+    is wrapped in a directory. The file lands at ``<staged>/<basename>``, which
+    the sandbox sees as ``/workspace/artifact/<basename>``.
+
+    ``wipe=True`` (non-persistent runs) removes any stale copy first.
+    ``wipe=False`` (persistent runs) copies into the existing dir so the adopted
+    container's bind-mount inode survives across rounds.
+    """
+    source = source.expanduser().resolve()
+    if not source.is_file():
+        raise EngageError(f"artifact file not found: {source}")
+    staged = staged.expanduser().resolve()
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    if wipe and staged.exists():
+        shutil.rmtree(staged)
+    staged.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, staged / source.name)
     return staged
 
 
@@ -1185,7 +1221,7 @@ def _run_strix(
     run_dir: Path,
     *,
     mode: str,
-    target_url: str,
+    target_url: str | None,
     instructions_file: Path,
     engagement_dir: Path,
     specialist_pack: Path,
@@ -1194,6 +1230,7 @@ def _run_strix(
     audit_mode: bool,
     common_kwargs: dict[str, Any],
     codebase_dir: Path | None = None,
+    artifact_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Stage workspace, run strix, and collect artifacts for one engage run.
 
@@ -1276,16 +1313,31 @@ def _run_strix(
                 codebase_dir, run_dir / "workspace" / "codebase", wipe=True
             )
 
-    # strix argv: URL, the codebase target (whitebox only), then the staged
-    # engagement workspace.
-    argv: list[str] = [
-        str(strix),
-        "-n",
-        "--target",
-        target_url,
-    ]
+    # Stage the artifact (if any) into a dir named `artifact` so the sandbox
+    # mount is canonically /workspace/artifact — strix only mounts directories,
+    # so the bare file is wrapped. Same persistent-vs-fresh split as the codebase.
+    artifact_target = artifact_dir
+    if artifact_dir is not None:
+        if common_kwargs.get("session_key"):
+            artifact_target = _stage_artifact(
+                artifact_dir,
+                _live_artifact_path(engagement_dir, common_kwargs),
+                wipe=False,
+            )
+        else:
+            artifact_target = _stage_artifact(
+                artifact_dir, run_dir / "workspace" / "artifact", wipe=True
+            )
+
+    # strix argv: URL (if any), the codebase target (whitebox only), the
+    # artifact target (artifact mode), then the staged engagement workspace.
+    argv: list[str] = [str(strix), "-n"]
+    if target_url is not None:
+        argv.extend(["--target", target_url])
     if codebase_target is not None:
         argv.extend(["--target", str(codebase_target)])
+    if artifact_target is not None:
+        argv.extend(["--target", str(artifact_target)])
     argv.extend(
         [
             "--target",
@@ -1352,6 +1404,10 @@ def _run_strix(
         plan["codebase_dir"] = str(codebase_dir)
         if codebase_target is not None and codebase_target != codebase_dir:
             plan["codebase_staged"] = str(codebase_target)
+    if artifact_dir is not None:
+        plan["artifact_dir"] = str(artifact_dir)
+        if artifact_target is not None and artifact_target != artifact_dir:
+            plan["artifact_staged"] = str(artifact_target)
     plan.update(
         {
             "target_url": target_url,
@@ -1472,14 +1528,58 @@ def _build_and_run_target(
 
 
 # ---------------------------------------------------------------------------
+# Artifact mode: a file (APK/firmware/blob), no running app required
+# ---------------------------------------------------------------------------
+
+
+def _build_and_run_artifact(
+    run_dir: Path,
+    *,
+    artifact_file: Path,
+    target_url: str | None,
+    instructions_file: Path,
+    engagement_dir: Path,
+    specialist_pack: Path,
+    strix: Path,
+    max_turns: int,
+    audit_mode: bool,
+    common_kwargs: dict[str, Any],
+) -> dict[str, Any]:
+    """Stage workspace, run strix with the artifact, and collect artifacts.
+
+    Artifact mode wraps the single file in a directory so strix can mount it at
+    /workspace/artifact. A target URL is optional (artifact-only runs have none).
+    """
+    return _run_strix(
+        run_dir,
+        mode="artifact",
+        target_url=target_url,
+        instructions_file=instructions_file,
+        engagement_dir=engagement_dir,
+        specialist_pack=specialist_pack,
+        strix=strix,
+        max_turns=max_turns,
+        audit_mode=audit_mode,
+        common_kwargs=common_kwargs,
+        artifact_dir=artifact_file,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Chain loop (mode-agnostic)
 # ---------------------------------------------------------------------------
 
 
 def run_chain(args: argparse.Namespace) -> int:
-    # Mode is derived from --codebase presence: a mounted source tree makes it
-    # whitebox; URL-only is black-box. There is no explicit --mode flag.
-    mode = "whitebox" if args.codebase is not None else "target"
+    # Mode is derived from the input flags: --codebase → whitebox (source tree),
+    # --artifact → artifact (a file, no running app), else target (URL-only
+    # black-box). There is no explicit --mode flag.
+    if args.codebase is not None:
+        mode = "whitebox"
+    elif getattr(args, "artifact", None) is not None:
+        mode = "artifact"
+    else:
+        mode = "target"
     engagement_dir = args.engagement.expanduser().resolve()
     if args.strix is None:
         print(
@@ -1563,6 +1663,37 @@ def run_chain(args: argparse.Namespace) -> int:
                 common_kwargs=common_kwargs,
             )
 
+    elif mode == "artifact":
+        artifact_file = args.artifact.expanduser().resolve()
+        if not artifact_file.is_file():
+            print(f"engage: artifact file not found: {artifact_file}", file=sys.stderr)
+            return 2
+        instructions_file = args.instructions.expanduser().resolve()
+        if not instructions_file.is_file():
+            print(
+                f"engage: instructions file not found: {instructions_file}\n"
+                f"  Copy specialists/multi-specialist/templates/instructions.md to that path "
+                f"and fill it in before running.",
+                file=sys.stderr,
+            )
+            return 2
+        target_url = args.target
+
+        def run_one(
+            run_dir: Path, *, audit_mode: bool, max_turns: int
+        ) -> dict[str, Any]:
+            return _build_and_run_artifact(
+                run_dir,
+                artifact_file=artifact_file,
+                target_url=target_url,
+                instructions_file=instructions_file,
+                engagement_dir=engagement_dir,
+                specialist_pack=specialist_pack,
+                strix=strix,
+                max_turns=max_turns,
+                audit_mode=audit_mode,
+                common_kwargs=common_kwargs,
+            )
     elif mode == "target":
         instructions_file = args.instructions.expanduser().resolve()
         if not instructions_file.is_file():
@@ -3172,28 +3303,41 @@ def _add_run_args(p: argparse.ArgumentParser) -> None:
         help="suppress desktop notifications on completion / abort",
     )
 
-    # Shared target args (both modes)
+    # Input source: at least one of --target / --codebase / --artifact is required.
     p.add_argument(
         "--target",
         metavar="URL",
-        help="target URL — running app to test (required for both modes, e.g. http://localhost:3000 or https://app.example.com)",
+        help=(
+            "target URL — running app to test (e.g. http://localhost:3000 or "
+            "https://app.example.com). Optional when --codebase or --artifact is given."
+        ),
     )
     p.add_argument(
         "--instructions",
         type=Path,
         metavar="FILE",
-        help="path to the per-engagement instructions.md (required for both modes)",
+        help="path to the per-engagement instructions.md (required)",
     )
 
-    # Whitebox-only args
-    wb = p.add_argument_group("Whitebox (pass --codebase to mount source)")
-    wb.add_argument(
+    # Source / artifact inputs (optional; at least one input required)
+    src = p.add_argument_group("Source / artifact (at least one input required)")
+    src.add_argument(
         "--codebase",
         type=Path,
         metavar="DIR",
         help=(
             "path to the target's source code directory; mounted at "
             "/workspace/codebase (whitebox). Omit for black-box."
+        ),
+    )
+    src.add_argument(
+        "--artifact",
+        type=Path,
+        metavar="FILE",
+        help=(
+            "path to an artifact file (APK, firmware, binary blob) to analyze; "
+            "wrapped in a directory and mounted at /workspace/artifact/<name>. "
+            "For decompile-style analysis with no running app."
         ),
     )
 
@@ -3647,8 +3791,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "run":
-        if not args.target:
-            parser.error("--target is required")
+        if not (args.target or args.codebase or args.artifact):
+            parser.error(
+                "at least one of --target, --codebase, or --artifact is required"
+            )
         if not args.instructions:
             parser.error("--instructions is required")
         try:
@@ -3658,8 +3804,10 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     if args.command == "orchestrate":
-        if not args.target:
-            parser.error("--target is required")
+        if not (args.target or args.codebase or args.artifact):
+            parser.error(
+                "at least one of --target, --codebase, or --artifact is required"
+            )
         if not args.instructions:
             parser.error("--instructions is required")
         try:

@@ -1062,3 +1062,54 @@ def test_live_codebase_path_is_stable_and_namespaced(tmp_path):
     pns = engage._live_codebase_path(eng, {"stage_namespace": "auth-chain"})
     assert pns.name == "codebase"
     assert pns.parent.name == "auth-chain"
+
+
+def test_stage_artifact_wraps_file_in_dir(tmp_path):
+    """_stage_artifact wraps a single file in a directory so strix can mount it
+    (strix --target only mounts directories, not bare files). The file lands at
+    <staged>/<basename>, which the sandbox sees as /workspace/artifact/<basename>."""
+    src = tmp_path / "app.apk"
+    src.write_bytes(b"PK\x03\x04fake-apk")
+
+    staged = engage._stage_artifact(
+        src, tmp_path / "run" / "workspace" / "artifact", wipe=True
+    )
+
+    assert staged.name == "artifact"
+    assert staged.is_dir()
+    assert (staged / "app.apk").read_bytes() == b"PK\x03\x04fake-apk"
+
+
+def test_stage_artifact_wipe_true_replaces_stale(tmp_path):
+    """Non-persistent mode (wipe=True) removes a stale copy first."""
+    src = tmp_path / "firmware.bin"
+    src.write_bytes(b"new-firmware")
+    staged = tmp_path / "run" / "workspace" / "artifact"
+    staged.mkdir(parents=True)
+    (staged / "stale.bin").write_bytes(b"old")
+
+    engage._stage_artifact(src, staged, wipe=True)
+
+    assert not (staged / "stale.bin").exists()
+    assert (staged / "firmware.bin").read_bytes() == b"new-firmware"
+
+
+def test_stage_artifact_missing_file_raises(tmp_path):
+    """A non-existent artifact file raises EngageError."""
+    with pytest.raises(engage.EngageError):
+        engage._stage_artifact(tmp_path / "nope.apk", tmp_path / "artifact", wipe=True)
+
+
+def test_live_artifact_path_is_stable_and_namespaced(tmp_path):
+    """_live_artifact_path mirrors _live_codebase_path but ends in `artifact`,
+    is stable across calls, and honours the per-specialist namespace."""
+    eng = tmp_path / "engagement"
+    p1 = engage._live_artifact_path(eng, {})
+    p2 = engage._live_artifact_path(eng, {})
+    assert p1 == p2
+    assert p1.name == "artifact"
+    assert p1.parent.name == "live"
+
+    pns = engage._live_artifact_path(eng, {"stage_namespace": "decompile-chain"})
+    assert pns.name == "artifact"
+    assert pns.parent.name == "decompile-chain"

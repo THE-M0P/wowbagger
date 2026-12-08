@@ -1110,6 +1110,31 @@ def test_main_run_requires_target_and_instructions(capsys) -> None:
     assert "--target" in err
 
 
+def test_main_run_accepts_artifact_without_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--artifact alone (no --target) passes the input validation and reaches
+    run_chain — artifact-only mode is a valid engagement input."""
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(
+        engage, "run_chain", lambda args: seen.update(args=vars(args)) or 0
+    )
+    rc = engage.main(
+        [
+            "run",
+            "--engagement",
+            "/tmp/e",
+            "--instructions",
+            "/tmp/i.md",
+            "--artifact",
+            "/tmp/app.apk",
+        ]
+    )
+    assert rc == 0
+    assert str(seen["args"]["artifact"]) == "/tmp/app.apk"
+    assert seen["args"]["target"] is None
+
+
 def test_main_watch_dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, Any] = {}
     monkeypatch.setattr(
