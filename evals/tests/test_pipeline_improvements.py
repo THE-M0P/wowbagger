@@ -711,7 +711,7 @@ def test_parallel_batch_runs_concurrently(env, capsys, monkeypatch):
     assert (env["engagement"] / "live" / "beta" / "engagement").is_dir()
 
 
-def test_coordinator_batch_prompt_and_parsing(monkeypatch):
+def test_coordinator_batch_prompt_and_parsing(monkeypatch, tmp_path):
     """The batch prompt asks for up to N non-conflicting keys; parsing handles
     lists, bullets, think-blocks, unknown keys, and 'done'."""
     prompt = engage._build_coordinator_prompt(
@@ -719,6 +719,8 @@ def test_coordinator_batch_prompt_and_parsing(monkeypatch):
         {"a": {"covers": ["x"]}, "b": {"covers": ["y"]}},
         ["a", "b"],
         [],
+        [],
+        set(),
         batch_limit=2,
     )
     assert "up to 2" in prompt
@@ -741,20 +743,21 @@ def test_coordinator_batch_prompt_and_parsing(monkeypatch):
         [],
         ns,
         limit=3,
+        engagement_dir=tmp_path,
     )
     assert batch == ["authz", "injection"]
 
     # 'done' alone collapses to done.
     monkeypatch.setattr(engage, "_coordinator_llm_raw", lambda p, a: "done")
-    assert engage._coordinator_batch_call("r", {"a": {}}, ["a"], [], ns, limit=2) == [
-        "done"
-    ]
+    assert engage._coordinator_batch_call(
+        "r", {"a": {}}, ["a"], [], ns, limit=2, engagement_dir=tmp_path
+    ) == ["done"]
 
     # Garbage collapses to done rather than crashing.
     monkeypatch.setattr(engage, "_coordinator_llm_raw", lambda p, a: "not-a-specialist")
-    assert engage._coordinator_batch_call("r", {"a": {}}, ["a"], [], ns, limit=2) == [
-        "done"
-    ]
+    assert engage._coordinator_batch_call(
+        "r", {"a": {}}, ["a"], [], ns, limit=2, engagement_dir=tmp_path
+    ) == ["done"]
 
 
 # ---------------------------------------------------------------------------

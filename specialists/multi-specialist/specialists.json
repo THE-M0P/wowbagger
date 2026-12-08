@@ -11,6 +11,13 @@
       "all attack classes \u2014 generalist first pass"
     ],
     "triggers": "always \u2014 run this first to map the surface before dispatching specialists",
+    "trigger_spec": {
+      "any": [],
+      "all": [],
+      "none": [],
+      "always": true,
+      "depends_on": []
+    },
     "image": "browser"
   },
   "auth": {
@@ -28,6 +35,23 @@
       "WebAuthn/passkeys"
     ],
     "triggers": "login endpoints, JWT tokens, OAuth flows, session cookies, MFA, SSO, password reset",
+    "trigger_spec": {
+      "any": [
+        "auth:jwt",
+        "auth:oauth2",
+        "auth:oidc",
+        "auth:saml",
+        "auth:session_cookie",
+        "auth:mfa",
+        "auth:sso",
+        "auth:password_reset",
+        "route:login"
+      ],
+      "all": [],
+      "none": [],
+      "always": false,
+      "depends_on": []
+    },
     "image": "browser"
   },
   "authz": {
@@ -44,6 +68,18 @@
       "cross-org write acceptance"
     ],
     "triggers": "resource IDs in URLs or params, multi-tenant app, role-based access, ownership checks, admin endpoints",
+    "trigger_spec": {
+      "any": [
+        "data:object_ids",
+        "data:multi_tenant",
+        "data:multi_user",
+        "route:admin"
+      ],
+      "all": [],
+      "none": [],
+      "always": false,
+      "depends_on": []
+    },
     "image": "browser"
   },
   "static": {
@@ -60,6 +96,15 @@
       "code pattern analysis"
     ],
     "triggers": "source code available, hardcoded credentials suspected, complex business logic, deserialization, dependency tree",
+    "trigger_spec": {
+      "any": [
+        "source:available"
+      ],
+      "all": [],
+      "none": [],
+      "always": false,
+      "depends_on": []
+    },
     "image": "static"
   },
   "binary": {
@@ -77,6 +122,21 @@
       "symbolic execution"
     ],
     "triggers": "native binaries, C or C++ components, memory corruption indicators, CTF-style binary challenge, buffer overflow",
+    "trigger_spec": {
+      "any": [
+        "binary:elf",
+        "binary:apk",
+        "binary:dex",
+        "binary:firmware",
+        "binary:dll",
+        "binary:c_component",
+        "binary:memory_corruption"
+      ],
+      "all": [],
+      "none": [],
+      "always": false,
+      "depends_on": []
+    },
     "image": "re"
   },
   "cloud": {
@@ -93,6 +153,24 @@
       "webhook SSRF"
     ],
     "triggers": "cloud provider (AWS, GCP, Azure), SSRF surface, internal network reachable, container infrastructure, metadata endpoint",
+    "trigger_spec": {
+      "any": [
+        "cloud:aws",
+        "cloud:gcp",
+        "cloud:azure",
+        "cloud:s3",
+        "cloud:iam",
+        "cloud:metadata",
+        "cloud:kubernetes",
+        "cloud:container",
+        "cloud:ssrf_surface",
+        "cloud:internal_network"
+      ],
+      "all": [],
+      "none": [],
+      "always": false,
+      "depends_on": []
+    },
     "image": "cloud"
   },
   "protocol": {
@@ -110,6 +188,22 @@
       "protocol downgrade"
     ],
     "triggers": "gRPC endpoints, WebSocket upgrade, non-HTTP ports, IoT or messaging protocols, protocol downgrade",
+    "trigger_spec": {
+      "any": [
+        "service:grpc",
+        "service:websocket",
+        "service:redis",
+        "service:postgres",
+        "service:smtp",
+        "service:ldap",
+        "service:mqtt",
+        "service:non_http_port"
+      ],
+      "all": [],
+      "none": [],
+      "always": false,
+      "depends_on": []
+    },
     "image": "protocol"
   },
   "llm": {
@@ -127,6 +221,19 @@
       "LLM endpoint abuse"
     ],
     "triggers": "LLM or AI features, chatbot, tool-calling agents, RAG pipeline, model API exposure, AI-generated content",
+    "trigger_spec": {
+      "any": [
+        "ai:chat",
+        "ai:tool_calling",
+        "ai:rag",
+        "ai:model_api",
+        "ai:prompt_handling"
+      ],
+      "all": [],
+      "none": [],
+      "always": false,
+      "depends_on": []
+    },
     "image": "browser"
   },
   "recon": {
@@ -142,6 +249,19 @@
       "CVE mapping"
     ],
     "triggers": "large or unclear attack surface, wildcard scope, incomplete surface coverage from explorer, stale endpoints suspected",
+    "trigger_spec": {
+      "any": [
+        "surface:large",
+        "surface:unclear",
+        "surface:wildcard",
+        "surface:stale_endpoints",
+        "surface:incomplete_coverage"
+      ],
+      "all": [],
+      "none": [],
+      "always": false,
+      "depends_on": []
+    },
     "image": "browser"
   },
   "injection": {
@@ -158,6 +278,21 @@
       "multi-hop taint flows"
     ],
     "triggers": "webhook or URL fields in user settings, template rendering, file download/upload endpoints, shell exec in codebase, URL validation code, user-configurable integration endpoints",
+    "trigger_spec": {
+      "any": [
+        "route:webhook",
+        "route:upload",
+        "route:download",
+        "data:file_upload",
+        "data:file_download",
+        "data:template_input",
+        "route:integration"
+      ],
+      "all": [],
+      "none": [],
+      "always": false,
+      "depends_on": []
+    },
     "image": "browser"
   }
 }

@@ -173,20 +173,31 @@ if [ ! -d /workspace/codebase ] || [ -z "$(ls -A /workspace/codebase 2>/dev/null
   git clone --depth 1 https://github.com/<org>/<repo> /workspace/codebase 2>&1 | tail -3
 fi
 
-# Run semgrep across all supported languages
-semgrep --config auto /workspace/codebase --json -o /tmp/semgrep.json 2>&1 | tail -5
-semgrep-parse /tmp/semgrep.json
+# semgrep / bandit live in the STATIC variant, not this (browser) image. Guard so
+# this degrades gracefully instead of erroring — the deep static analysis is the
+# `static` specialist's job; here we only do it opportunistically if the tool exists.
+if ! command -v semgrep >/dev/null 2>&1; then
+  echo "semgrep not in this image — static analysis deferred to the static specialist"
+fi
 
-# Focus on auth/security rules specifically
-semgrep --config "p/security-audit" --config "p/owasp-top-ten" \
-  /workspace/codebase --json -o /tmp/semgrep-sec.json 2>&1 | tail -5
-semgrep-parse /tmp/semgrep-sec.json
+if command -v semgrep >/dev/null 2>&1; then
+  # Run semgrep across all supported languages
+  semgrep --config auto /workspace/codebase --json -o /tmp/semgrep.json 2>&1 | tail -5
+  semgrep-parse /tmp/semgrep.json
+
+  # Focus on auth/security rules specifically
+  semgrep --config "p/security-audit" --config "p/owasp-top-ten" \
+    /workspace/codebase --json -o /tmp/semgrep-sec.json 2>&1 | tail -5
+  semgrep-parse /tmp/semgrep-sec.json
+fi
 
 # Run bandit on Python codebases
-bandit -r /workspace/codebase -f json -o /tmp/bandit.json 2>&1 | tail -3
-python3 -c "import json; d=json.load(open('/tmp/bandit.json')); \
-  [print(i['issue_severity'], i['filename'], i['line_number'], i['issue_text'][:80]) \
-   for i in d.get('results',[]) if i['issue_severity'] in ('HIGH','MEDIUM')]"
+if command -v bandit >/dev/null 2>&1; then
+  bandit -r /workspace/codebase -f json -o /tmp/bandit.json 2>&1 | tail -3
+  python3 -c "import json; d=json.load(open('/tmp/bandit.json')); \
+    [print(i['issue_severity'], i['filename'], i['line_number'], i['issue_text'][:80]) \
+     for i in d.get('results',[]) if i['issue_severity'] in ('HIGH','MEDIUM')]"
+fi
 ```
 
 After semgrep: look for ERROR and WARNING severity findings. Focus on rules matching `auth`, `authz`, `injection`, `deserialization`, `path-traversal`. Cross-reference any flagged file+line against what you've seen in the HTTP surface map.
@@ -227,6 +238,45 @@ No scope gate needed — all surfaces on the instance are in scope.
 ### Step 5 — Write run-additions.md
 
 Before your turn budget is exhausted, fill in every section of `/workspace/engagement/run-additions.md` using the staged template. Include exact HTTP evidence the auditor can replay. Do not fill in `Explorer turns used` — the adapter sets it.
+
+### Step 5b — Record surface signals to surface.json
+
+The orchestrator picks the next specialist by matching **structured surface signals**
+against what you observed. Record every signal you actually detected as an event in
+`/workspace/engagement/surface.json`. **This is how the rest of the engagement gets
+dispatched — a signal you don't record is a specialist the orchestrator can't see.**
+
+Signal vocabulary (namespaced `category:name`; record ONLY what you have evidence for):
+
+- `auth:*` — jwt, oauth2, oidc, saml, session_cookie, mfa, sso, password_reset, api_key, webauthn
+- `data:*` — object_ids, uuid_ids, sequential_ids, multi_user, multi_tenant, file_upload, file_download, template_input
+- `route:*` — login, admin, api, graphql, webhook, upload, download, reset, integration
+- `exposed:*` — git, env, openapi, swagger, debug, directory_listing, backup
+- `service:*` — grpc, websocket, redis, postgres, mysql, mongodb, smtp, ldap, mqtt, non_http_port
+- `cloud:*` — aws, gcp, azure, s3, iam, metadata, kubernetes, container, ssrf_surface, internal_network
+- `binary:*` — elf, apk, dex, firmware, dll, c_component, memory_corruption
+- `ai:*` — chat, tool_calling, rag, model_api, prompt_handling
+- `source:*` — available, repo_url
+- `surface:*` — large, unclear, wildcard, stale_endpoints, incomplete_coverage
+
+It is an **append-only event log**. If `surface.json` already exists, keep its events and
+add yours — never drop existing ones. Write the complete file (all events) in one shot:
+
+```bash
+cat > /workspace/engagement/surface.json <<'EOF'
+{
+  "schema_version": 1,
+  "events": [
+    {"signal": "auth:jwt", "evidence": "JWT in Authorization header, alg=HS256", "found_by": "engagement-explore"},
+    {"signal": "service:redis", "evidence": "nmap: 6379/tcp open redis", "found_by": "engagement-explore"}
+  ]
+}
+EOF
+```
+
+Do not guess. An empty `events` list is fine if you genuinely detected nothing structured
+— the orchestrator still considers `always`-flagged specialists. Detecting a service or
+binary? `nmap`/`file` output is the evidence — cite it.
 
 ### Step 6 — Call `finish_scan`
 

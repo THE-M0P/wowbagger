@@ -60,6 +60,12 @@ from wowbagger_evals.config import STRIX_BIN as _STRIX_DEFAULT
 from wowbagger_evals.config import STRIX_HOME as _STRIX_HOME
 from wowbagger_evals.config import TARGET_SPECIALIST_PACK as _TARGET_SPECIALIST_PACK
 from wowbagger_evals.config import WRAP_UP_AT_PRESSURE as _WRAP_UP_AT_PRESSURE_DEFAULT
+from wowbagger_evals.specialist_matching import (
+    fold_surface_events,
+    is_candidate,
+    load_trigger_spec,
+    rank_candidates,
+)
 from wowbagger_evals.watch import run_watch
 
 
@@ -107,6 +113,13 @@ def stage_engagement(
     app_model = source_dir / "app-model.md"
     if app_model.is_file():
         shutil.copy2(app_model, staged / "app-model.md")
+
+    # surface.json is the append-only signal log the orchestrator matches against.
+    # Stage the existing log in so the specialist can read prior events and append
+    # to it (never rewrite from scratch).
+    surface = source_dir / "surface.json"
+    if surface.is_file():
+        shutil.copy2(surface, staged / "surface.json")
 
     staged.chmod(staged.stat().st_mode | 0o777)
     for f in staged.iterdir():
@@ -173,6 +186,12 @@ def collect_engagement_artifacts(plan: dict[str, Any]) -> None:
     staged = Path(str(plan["staged_engagement_dir"]))
     audit_mode = plan.get("audit_mode", False)
     engagement_dir.mkdir(parents=True, exist_ok=True)
+    # surface.json (append-only signal log) rides back out regardless of mode. The
+    # staged copy is the engagement log plus anything this run appended; sequential
+    # dispatch guarantees no concurrent writer, so a copy-back is safe.
+    surface = staged / "surface.json"
+    if surface.is_file():
+        shutil.copy2(surface, engagement_dir / "surface.json")
     if audit_mode:
         updated_master = staged / "master-report.md"
         if updated_master.is_file():
@@ -2551,11 +2570,67 @@ def _compute_coverage_gaps(
     return gaps
 
 
+def _compute_candidates(
+    manifest: dict,
+    engagement_dir: Path,
+    master_report: str,
+    available: list[str],
+    exhausted: list[str],
+) -> tuple[list[tuple[str, list[str], str]], set[str]]:
+    """Compute the candidate specialists for the next run.
+
+    For each available, non-exhausted specialist:
+
+    * if it carries a structured ``trigger_spec``, match it against the detected
+      surface signals (``surface.json``) via :func:`is_candidate`;
+    * otherwise (a legacy free-text specialist) fall back to the coverage-gap
+      heuristic — include it only if it still has untested ``covers`` items.
+
+    Returns ``(candidates, detected)``. Each candidate is a
+    ``(specialist_key, matched_signals, source)`` triple where ``source`` is
+    ``"structured"`` or ``"legacy"``. ``detected`` is the folded surface-signal set
+    (empty when no surface.json exists yet).
+    """
+    surface_path = engagement_dir / "surface.json"
+    detected: set[str] = set()
+    if surface_path.is_file():
+        try:
+            detected = fold_surface_events(
+                json.loads(surface_path.read_text(encoding="utf-8"))
+            )
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            detected = set()
+
+    # Legacy fallback: coverage-gap heuristic for specialists without a spec.
+    legacy_gaps = _compute_coverage_gaps(master_report, manifest, available)
+
+    candidates: list[tuple[str, list[str], str]] = []
+    for key in available:
+        if key in exhausted:
+            continue
+        entry = manifest.get(key, {})
+        spec = None
+        if entry.get("trigger_spec") is not None:
+            try:
+                spec = load_trigger_spec(entry)
+            except ValueError:
+                spec = None
+        if spec is not None:
+            relevant, matched = is_candidate(spec, detected)
+            if relevant:
+                candidates.append((key, matched, "structured"))
+        elif legacy_gaps.get(key):
+            candidates.append((key, [], "legacy"))
+    return candidates, detected
+
+
 def _build_coordinator_prompt(
     master_report: str,
     manifest: dict,
     available: list[str],
     exhausted: list[str],
+    candidates: list[tuple[str, list[str], str]],
+    detected: set[str],
     batch_limit: int = 1,
 ) -> str:
     leads = _extract_leads_section(master_report)
@@ -2565,59 +2640,71 @@ def _build_coordinator_prompt(
         else ""
     )
 
-    gaps = _compute_coverage_gaps(master_report, manifest, available)
-
-    # Build the gap block: specialists with untested surfaces, sorted by most untested first
-    gap_lines = []
-    for key in sorted(gaps, key=lambda k: -len(gaps[k])):
-        untested_str = ", ".join(gaps[key])
-        gap_lines.append(f"  {key}: {untested_str}")
-    gap_block = (
-        (
-            "Pre-computed coverage gap — these specialists have surfaces NOT present in the "
-            "engagement's ruled-out list (i.e. untested on this target):\n"
-            + "\n".join(gap_lines)
-            + "\n\n"
-            "These are your primary candidates. Every specialist listed above still has "
-            "untested coverage on this target.\n\n"
-        )
-        if gap_lines
-        else ""
-    )
-
     exhausted_str = ", ".join(exhausted) if exhausted else "none"
+    available_str = ", ".join(available) if available else "none"
+    detected_str = ", ".join(sorted(detected)) if detected else "(none detected yet)"
+
+    # Candidate block: structure-matched specialists with their evidence, ranked
+    # most-relevant first. The evidence is the audit trail for WHY each is a candidate.
+    if candidates:
+        ranked = rank_candidates([(k, e) for k, e, _ in candidates])
+        source_of = {k: s for k, _, s in candidates}
+        cand_lines = []
+        for key, evidence in ranked:
+            src = source_of.get(key, "structured")
+            if evidence:
+                cand_lines.append(
+                    f"  {key} — matched signals: {', '.join(evidence)} [{src}]"
+                )
+            else:
+                cand_lines.append(
+                    f"  {key} — no structured match; evaluate manually [{src}]"
+                )
+        candidate_block = (
+            "Candidate specialists — matched deterministically against the target's observed\n"
+            "surface signals (the evidence is WHY each is a candidate):\n"
+            + "\n".join(cand_lines)
+            + "\n\n"
+        )
+    else:
+        candidate_block = (
+            "No specialist matched the observed surface signals. You may still add one with\n"
+            "justification if the runbook or open leads point to a domain not yet covered.\n\n"
+        )
 
     if batch_limit > 1:
         selection = (
-            f"Pick up to {batch_limit} specialists from the untested coverage list above "
-            f"whose domains are most relevant to this target's confirmed stack and open "
-            f"leads, AND that can safely run IN PARALLEL against the same target: disjoint "
-            f"surfaces, no shared test accounts, no state-changing requests that would "
-            f"interfere with each other (rate limits, session clobbering, shared tokens). "
-            f"Prefer specialists whose untested surfaces overlap with confirmed findings.\n\n"
-            f"Return 'done' ONLY if the gap list above is empty AND every remaining "
-            f"specialist's domain is fully covered in the ruled-out list. "
-            f"With {len(available)} specialist(s) still available, 'done' should be rare.\n\n"
+            f"Pick up to {batch_limit} specialists whose domains are most relevant to this "
+            f"target's observed surface and open leads, AND that can safely run IN PARALLEL: "
+            f"disjoint surfaces, no shared test accounts, no interfering state-changing requests.\n\n"
+            f"You may pick any specialist in the available list, not only the candidates, if you "
+            f"can justify it — but never one already exhausted.\n\n"
+            f"Return 'done' ONLY if no further specialist is warranted: every remaining "
+            f"specialist's domain is already covered or clearly absent from this target.\n\n"
             f'Return at most {batch_limit} specialist keys (e.g. "authz"), one per line, '
             f'or the single word "done". No explanations, no punctuation.'
         )
     else:
         selection = (
-            f"Pick the specialist from the untested coverage list above whose domain is most "
-            f"relevant to this target's confirmed stack and open leads. Prefer specialists "
-            f"whose untested surfaces overlap with confirmed findings or open leads.\n\n"
-            f"Return 'done' ONLY if the gap list above is empty AND every remaining "
-            f"specialist's domain is fully covered in the ruled-out list. "
-            f"With {len(available)} specialist(s) still available, 'done' should be rare.\n\n"
-            f'Return ONLY the specialist key (e.g. "authz") or "done". '
-            f"One word, no explanation, no punctuation."
+            "Pick the single most relevant specialist to run next, based on the target's "
+            "observed surface signals and the engagement's open leads. Prefer candidates whose "
+            "matched signals overlap confirmed findings or open leads.\n\n"
+            "You may instead name ANY specialist in the available list (even one not in the "
+            "candidate list) if you can justify it — but never one already exhausted.\n\n"
+            "Return 'done' ONLY if no further specialist is warranted: every remaining "
+            "specialist's domain is already covered or clearly absent from this target.\n\n"
+            'Return ONLY the specialist key (e.g. "authz") or "done". '
+            "One word, no explanation, no punctuation."
         )
 
     return (
         f"You are a security research coordinator deciding which specialist(s) to run next "
         f"on a penetration testing engagement.\n\n"
         f"Specialists already exhausted (do NOT pick these): {exhausted_str}\n\n"
-        f"{gap_block}"
+        f"All available specialists (you may pick any of these, or add one with justification): "
+        f"{available_str}\n\n"
+        f"Surface signals detected on the target so far:\n<signals>\n{detected_str}\n</signals>\n\n"
+        f"{candidate_block}"
         f"{leads_block}"
         f"Full engagement report (findings, ruled-out surfaces, session history — for context):\n"
         f"<report>\n{master_report}\n</report>\n\n"
@@ -2722,10 +2809,19 @@ def _coordinator_call(
     available: list[str],
     exhausted: list[str],
     args: argparse.Namespace,
+    engagement_dir: Path,
 ) -> str:
     model = getattr(args, "coordinator_llm", None) or args.llm
-    prompt = _build_coordinator_prompt(master_report, manifest, available, exhausted)
-    _log(f"coordinator: calling {model} ({len(available)} specialist(s) available)")
+    candidates, detected = _compute_candidates(
+        manifest, engagement_dir, master_report, available, exhausted
+    )
+    prompt = _build_coordinator_prompt(
+        master_report, manifest, available, exhausted, candidates, detected
+    )
+    _log(
+        f"coordinator: calling {model} ({len(available)} available, "
+        f"{len(candidates)} candidate(s) matched)"
+    )
     try:
         raw = _coordinator_llm_raw(prompt, args)
     except EngageError:
@@ -2753,6 +2849,7 @@ def _coordinator_batch_call(
     exhausted: list[str],
     args: argparse.Namespace,
     limit: int,
+    engagement_dir: Path,
 ) -> list[str]:
     """Ask the coordinator for up to ``limit`` non-conflicting specialists.
 
@@ -2761,8 +2858,17 @@ def _coordinator_batch_call(
     are warranted.
     """
     model = getattr(args, "coordinator_llm", None) or args.llm
+    candidates, detected = _compute_candidates(
+        manifest, engagement_dir, master_report, available, exhausted
+    )
     prompt = _build_coordinator_prompt(
-        master_report, manifest, available, exhausted, batch_limit=limit
+        master_report,
+        manifest,
+        available,
+        exhausted,
+        candidates,
+        detected,
+        batch_limit=limit,
     )
     _log(
         f"coordinator: calling {model} for up to {limit} parallel specialists "
@@ -2906,10 +3012,16 @@ def run_orchestrate(args: argparse.Namespace) -> int:
                             state["exhausted"],
                             args,
                             limit=parallel,
+                            engagement_dir=engagement_dir,
                         )
                     else:
                         next_sp = _coordinator_call(
-                            master_report, manifest, available, state["exhausted"], args
+                            master_report,
+                            manifest,
+                            available,
+                            state["exhausted"],
+                            args,
+                            engagement_dir,
                         )
                         batch = (
                             ["done"] if next_sp in ("done", "none", "") else [next_sp]

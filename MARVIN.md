@@ -104,3 +104,27 @@ Wire it up via `llm`, `llm_api_base`, and `context_window` in
   `injection`, + the explore profile), each pinned to an image variant in
   `specialists/multi-specialist/specialists.json`. Every profile carries an `## Inputs` block
   documenting the optional endpoint/codebase contract.
+
+## Orchestrator — structured trigger matching
+
+`engage orchestrate` picks specialists by **matching structured signals against the target's
+observed surface**, not by the old free-text heuristic. Design doc:
+`~/ai-lab/docs/runbooks/orchestrator-redesign.md`.
+
+- Each specialist may carry a `trigger_spec` in `specialists.json`:
+  `{any, all, none, always, depends_on}` over namespaced signals (`category:name`, e.g.
+  `auth:jwt`). `any` = candidate if ≥1 present; `all` = every one present; `none` = excluded
+  if any present; `always` = always a candidate. **Absent `trigger_spec` → the legacy
+  coverage-gap heuristic still applies**, so packs migrate one specialist at a time.
+- The target side is an **append-only `surface.json` signal log** in the engagement dir.
+  Explore (and each specialist) appends detected signals with evidence; `stage_engagement`
+  stages it in and `collect_engagement_artifacts` copies it back. The orchestrator folds it
+  into a detected-signal set via `wowbagger_evals/specialist_matching.py`.
+- `specialist_matching.is_candidate(spec, detected)` is the **pure, deterministic, auditable**
+  matcher — it returns `(relevant, matched_signals)`, so you can always print *why* a
+  specialist was in/out. The coordinator LLM only **ranks** the evidence-backed candidate set
+  (and may add a specialist with justification); it no longer guesses from a thin summary.
+- Signal registry: `specialist_matching.SIGNAL_REGISTRY`. Unknown signals are allowed (treated
+  as a literal match) so a new specialist ships without editing a central registry.
+- **Status: implemented + unit-tested, not yet proven end-to-end.** The orchestration path has
+  never run against a live target; a real multi-specialist engagement is the validation.

@@ -1300,7 +1300,13 @@ def test_coordinator_batch_call_variants(
     def call(raw: Any, limit: int) -> list[str]:
         monkeypatch.setattr(engage, "_coordinator_llm_raw", lambda p, a: raw)
         return engage._coordinator_batch_call(
-            "r", manifest, available, exhausted, args, limit=limit
+            "r",
+            manifest,
+            available,
+            exhausted,
+            args,
+            limit=limit,
+            engagement_dir=tmp_path,
         )
 
     # Multi-key response, respecting the limit (break at limit)
@@ -1320,7 +1326,7 @@ def test_coordinator_batch_call_variants(
 
     monkeypatch.setattr(engage, "_coordinator_llm_raw", boom)
     assert engage._coordinator_batch_call(
-        "r", manifest, available, exhausted, args, limit=2
+        "r", manifest, available, exhausted, args, limit=2, engagement_dir=tmp_path
     ) == ["done"]
 
     # EngageError is re-raised (the caller turns it into an abort)
@@ -1330,7 +1336,7 @@ def test_coordinator_batch_call_variants(
     monkeypatch.setattr(engage, "_coordinator_llm_raw", raising)
     with pytest.raises(engage.EngageError):
         engage._coordinator_batch_call(
-            "r", manifest, available, exhausted, args, limit=2
+            "r", manifest, available, exhausted, args, limit=2, engagement_dir=tmp_path
         )
 
 

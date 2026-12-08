@@ -757,13 +757,16 @@ def test_build_coordinator_prompt_batches() -> None:
         {"a": {"covers": ["x"]}, "b": {"covers": ["y"]}},
         ["a", "b"],
         [],
+        [("a", ["auth:jwt"], "structured")],  # candidates with evidence
+        {"auth:jwt"},  # detected signals
         batch_limit=2,
     )
     assert "up to 2" in prompt
     assert "IN PARALLEL" in prompt
     assert "none" in prompt  # exhausted list empty
+    assert "auth:jwt" in prompt  # candidate evidence is surfaced
     single = engage._build_coordinator_prompt(
-        "report", {"a": {"covers": ["x"]}}, ["a"], ["old"], batch_limit=1
+        "report", {"a": {"covers": ["x"]}}, ["a"], ["old"], [], set(), batch_limit=1
     )
     assert "old" in single
     assert "IN PARALLEL" not in single
@@ -897,15 +900,21 @@ def test_coordinator_llm_raw_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def test_coordinator_call_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_coordinator_call_parsing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     ns = argparse.Namespace(
         llm="claude-x", llm_api_base=None, llm_api_key="k", coordinator_llm=None
     )
     available = ["authz", "injection"]
     manifest = {"authz": {}, "injection": {}}
+    engagement_dir = tmp_path
 
     monkeypatch.setattr(engage, "_coordinator_llm_raw", lambda p, a: "authz")
-    assert engage._coordinator_call("r", manifest, available, [], ns) == "authz"
+    assert (
+        engage._coordinator_call("r", manifest, available, [], ns, engagement_dir)
+        == "authz"
+    )
 
     # Reasoning-model think blocks are stripped before parsing — both the
     # curly-quote flavor (Qwen3) and the angle-bracket flavor.
@@ -915,35 +924,50 @@ def test_coordinator_call_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda p,
         a: "\u201cthink\u201d\nlong reasoning\n\u201c/think\u201d\ninjection\n",
     )
-    assert engage._coordinator_call("r", manifest, available, [], ns) == "injection"
+    assert (
+        engage._coordinator_call("r", manifest, available, [], ns, engagement_dir)
+        == "injection"
+    )
     monkeypatch.setattr(
         engage,
         "_coordinator_llm_raw",
         lambda p, a: "\u003cthink\nreasoning\n\u003c/think>authz\n",
     )
-    assert engage._coordinator_call("r", manifest, available, [], ns) == "authz"
+    assert (
+        engage._coordinator_call("r", manifest, available, [], ns, engagement_dir)
+        == "authz"
+    )
 
     # Unknown key collapses to done.
     monkeypatch.setattr(engage, "_coordinator_llm_raw", lambda p, a: "zzz")
-    assert engage._coordinator_call("r", manifest, available, [], ns) == "done"
+    assert (
+        engage._coordinator_call("r", manifest, available, [], ns, engagement_dir)
+        == "done"
+    )
 
     # Empty response → done.
     monkeypatch.setattr(engage, "_coordinator_llm_raw", lambda p, a: "   ")
-    assert engage._coordinator_call("r", manifest, available, [], ns) == "done"
+    assert (
+        engage._coordinator_call("r", manifest, available, [], ns, engagement_dir)
+        == "done"
+    )
 
     # Transient failure → done, but EngageError propagates.
     def transient(p: str, a: Any) -> str:
         raise RuntimeError("boom")
 
     monkeypatch.setattr(engage, "_coordinator_llm_raw", transient)
-    assert engage._coordinator_call("r", manifest, available, [], ns) == "done"
+    assert (
+        engage._coordinator_call("r", manifest, available, [], ns, engagement_dir)
+        == "done"
+    )
 
     def config_error(p: str, a: Any) -> str:
         raise EngageError("no model")
 
     monkeypatch.setattr(engage, "_coordinator_llm_raw", config_error)
     with pytest.raises(EngageError):
-        engage._coordinator_call("r", manifest, available, [], ns)
+        engage._coordinator_call("r", manifest, available, [], ns, engagement_dir)
 
 
 # ---------------------------------------------------------------------------
