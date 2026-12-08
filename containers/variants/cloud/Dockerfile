@@ -37,8 +37,11 @@ RUN set -eux; \
     install -m 0755 /tmp/kubectl /usr/local/bin/kubectl; \
     rm /tmp/kubectl
 
-# The "latest" zip has no versioned URL, so it is pinned by sha256: the build
-# fails when AWS ships a new CLI — bump AWSCLI_VERSION and both hashes together.
+# AWS ships a versioned URL per release (awscli-exe-linux-<arch>-<version>.zip);
+# use it so the download is deterministic. The floating
+# awscli-exe-linux-<arch>.zip URL silently tracks "latest", so it broke the sha256
+# pin the moment AWS shipped a newer CLI. The sha256 is still verified as a
+# belt-and-suspenders check; bump AWSCLI_VERSION + both hashes together to update.
 ARG AWSCLI_VERSION=2.43.2
 ARG AWSCLI_SHA256_X86_64=2202f3325020120d15bb607616addab35844abc415ed948a325aa8d6b634b705
 ARG AWSCLI_SHA256_AARCH64=52e04e8ca1543c04096cbea59e5cad719b7f3fbefe78745ada59eab35cee1a04
@@ -49,7 +52,7 @@ RUN set -eux; \
         aarch64|arm64) AWS_ARCH="aarch64"; AWS_SHA="${AWSCLI_SHA256_AARCH64}" ;; \
         *) echo "Unsupported: $ARCH" >&2; exit 1 ;; \
     esac; \
-    curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${AWS_ARCH}.zip" -o /tmp/awscliv2.zip; \
+    curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${AWS_ARCH}-${AWSCLI_VERSION}.zip" -o /tmp/awscliv2.zip; \
     echo "${AWS_SHA}  /tmp/awscliv2.zip" | sha256sum -c -; \
     unzip -q /tmp/awscliv2.zip -d /tmp/awscli-install/; \
     /tmp/awscli-install/aws/install; \
