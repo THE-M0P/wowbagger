@@ -2660,6 +2660,128 @@ def _make_specialist_pack(
     return pack_dir
 
 
+def _run_with_specialist(args: argparse.Namespace) -> int:
+    """Run one specialist's explorer+auditor chain directly (``--specialist``).
+
+    Mirrors what :func:`run_orchestrate` does per dispatch — a temp pack that
+    maps the specialist's profiles onto the standard ``engagement-explore`` /
+    ``audit-verify`` filenames, plus its resolved layered image — but skips the
+    coordinator entirely: the chain runs until it saturates or hits --rounds.
+    """
+    if args.specialist_pack is not None:
+        base_pack = args.specialist_pack.expanduser().resolve()
+    else:
+        base_pack = _DEFAULT_SPECIALIST_PACK
+    if base_pack is None:
+        print(
+            "engage: specialist_pack not configured — set specialist_pack in "
+            "~/.config/wowbagger-evals/config.toml or pass --specialist-pack",
+            file=sys.stderr,
+        )
+        return 2
+    manifest = _load_specialists_json(base_pack)
+    key = args.specialist
+    if key not in manifest:
+        available = ", ".join(sorted(manifest)) or "(none)"
+        print(
+            f"engage: unknown specialist {key!r} — available: {available}",
+            file=sys.stderr,
+        )
+        return 2
+    entry = manifest[key]
+    with tempfile.TemporaryDirectory(prefix="engage-run-pack-") as tmpdir:
+        temp_pack = _make_specialist_pack(base_pack, key, entry, Path(tmpdir))
+        ns = argparse.Namespace(**vars(args))
+        ns.specialist_pack = temp_pack
+        image = _resolve_specialist_image(key, entry, ns.sandbox_image)
+        if image is not None:
+            ns.sandbox_image = image
+        _log(
+            f"specialist: {key} ({entry.get('description', 'no description')})  "
+            f"image={ns.sandbox_image}"
+        )
+        return run_chain(ns)
+
+
+def _describe_trigger(entry: dict[str, Any]) -> str:
+    """Human-readable one-liner for a manifest entry's dispatch rule."""
+    spec = entry.get("trigger_spec")
+    if not isinstance(spec, dict):
+        return "legacy coverage-gap heuristic"
+    parts: list[str] = []
+    if spec.get("always"):
+        parts.append("always")
+    for key in ("any", "all", "none"):
+        signals = spec.get(key) or []
+        if signals:
+            parts.append(f"{key}: {', '.join(str(s) for s in signals)}")
+    depends = spec.get("depends_on") or []
+    if depends:
+        parts.append(f"after: {', '.join(str(d) for d in depends)}")
+    return "; ".join(parts) if parts else "(no constraints)"
+
+
+def _describe_image(key: str, entry: dict[str, Any]) -> str:
+    """The sandbox image an entry resolves to (without touching docker)."""
+    requested = entry.get("image")
+    if isinstance(requested, str) and requested.strip():
+        return requested.strip()
+    variant = _VARIANT_IMAGES.get(key)
+    return f"{variant} (default)" if variant else "base"
+
+
+def run_list_specialists(args: argparse.Namespace) -> int:
+    """``engage specialists`` — list a pack's specialists with image + trigger info."""
+    if args.specialist_pack is not None:
+        pack = args.specialist_pack.expanduser().resolve()
+    else:
+        pack = _DEFAULT_SPECIALIST_PACK
+    if pack is None:
+        print(
+            "engage: specialist_pack not configured — set specialist_pack in "
+            "~/.config/wowbagger-evals/config.toml or pass --specialist-pack",
+            file=sys.stderr,
+        )
+        return 2
+    manifest = _load_specialists_json(pack)
+    rows: list[dict[str, Any]] = []
+    for key, entry in manifest.items():
+        explorer = str(entry.get("explorer", ""))
+        auditor = str(entry.get("auditor", ""))
+        profiles_ok = bool(explorer) and (pack / explorer).is_file()
+        profiles_ok = profiles_ok and bool(auditor) and (pack / auditor).is_file()
+        rows.append(
+            {
+                "key": key,
+                "description": entry.get("description", ""),
+                "image": _describe_image(key, entry),
+                "trigger": _describe_trigger(entry),
+                "explorer": explorer,
+                "auditor": auditor,
+                "profiles_ok": profiles_ok,
+            }
+        )
+    if args.as_json:
+        print(json.dumps({"pack": str(pack), "specialists": rows}, indent=2))
+        return 0
+    print(f"Pack: {pack}")
+    print(f"{len(rows)} specialist(s)\n")
+    key_w = max([len("SPECIALIST")] + [len(r["key"]) for r in rows]) + 2
+    desc_w = max([len("DESCRIPTION")] + [len(r["description"]) for r in rows]) + 2
+    img_w = max([len("IMAGE")] + [len(r["image"]) for r in rows]) + 2
+    print(
+        f"{'SPECIALIST':<{key_w}}{'DESCRIPTION':<{desc_w}}"
+        f"{'IMAGE':<{img_w}}TRIGGER / PROFILES"
+    )
+    for r in rows:
+        profiles = "profiles ok" if r["profiles_ok"] else "MISSING profile file(s)"
+        print(
+            f"{r['key']:<{key_w}}{r['description']:<{desc_w}}"
+            f"{r['image']:<{img_w}}{r['trigger']}  [{profiles}]"
+        )
+    return 0
+
+
 def _extract_leads_section(report: str) -> str:
     """Return the content of the ## Leads section, or empty string if absent."""
     import re
@@ -3356,6 +3478,15 @@ def _add_run_args(p: argparse.ArgumentParser) -> None:
         help="specialist pack directory (defaults to the configured pack)",
     )
     p.add_argument(
+        "--specialist",
+        metavar="SPECIALIST",
+        default=None,
+        help=(
+            "run this specialist's explorer+auditor chain directly, skipping the "
+            "coordinator (see 'engage specialists' for available keys)"
+        ),
+    )
+    p.add_argument(
         "--llm",
         metavar="MODEL_ID",
         default=_LLM_DEFAULT,
@@ -3783,6 +3914,27 @@ examples:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     _add_build_args(build_p)
+    spec_p = sub.add_parser(
+        "specialists",
+        help=(
+            "list a pack's specialists — keys, images, trigger rules, and "
+            "profile-file checks"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    spec_p.add_argument(
+        "--specialist-pack",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="specialist pack directory (defaults to the configured pack)",
+    )
+    spec_p.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="machine-readable JSON output",
+    )
     return parser
 
 
@@ -3798,6 +3950,8 @@ def main(argv: list[str] | None = None) -> int:
         if not args.instructions:
             parser.error("--instructions is required")
         try:
+            if getattr(args, "specialist", None):
+                return _run_with_specialist(args)
             return run_chain(args)
         except EngageError as exc:
             print(f"engage: {exc}", file=sys.stderr)
@@ -3829,6 +3983,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "build":
         try:
             return run_build(args)
+        except EngageError as exc:
+            print(f"engage: {exc}", file=sys.stderr)
+            return 2
+
+    if args.command == "specialists":
+        try:
+            return run_list_specialists(args)
         except EngageError as exc:
             print(f"engage: {exc}", file=sys.stderr)
             return 2

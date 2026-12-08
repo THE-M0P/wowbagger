@@ -1193,3 +1193,143 @@ def test_build_pull_base_failure(
     monkeypatch.setattr(engage.subprocess, "run", failing_pull)
     with pytest.raises(engage.EngageError, match="docker pull failed"):
         engage.run_build(_build_args(pull_base=True))
+
+
+# ---------------------------------------------------------------------------
+# engage run --specialist / engage specialists
+# ---------------------------------------------------------------------------
+
+
+def _make_test_pack(tmp_path: Path) -> Path:
+    """A two-entry fixture pack: one complete, one missing its explorer file."""
+    pack = tmp_path / "pack"
+    profiles = pack / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "e.md").write_text("# explorer\n", encoding="utf-8")
+    (profiles / "a.md").write_text("# auditor\n", encoding="utf-8")
+    manifest = {
+        "myspec": {
+            "explorer": "profiles/e.md",
+            "auditor": "profiles/a.md",
+            "description": "test specialist",
+            "image": "re",
+            "trigger_spec": {"any": ["binary:apk"], "always": False},
+        },
+        "broken": {
+            "explorer": "profiles/missing.md",
+            "auditor": "profiles/a.md",
+            "description": "has no explorer file",
+        },
+    }
+    (pack / "specialists.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return pack
+
+
+def test_parser_specialist_flags() -> None:
+    parser = engage.build_parser()
+    args = parser.parse_args(
+        ["run", "--specialist", "x", "--engagement", "/e", "--target", "http://h"]
+    )
+    assert args.specialist == "x"
+    spec = parser.parse_args(["specialists", "--json"])
+    assert spec.as_json is True
+    assert spec.specialist_pack is None
+
+
+def test_main_run_specialist_unknown_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """An unknown --specialist key exits 2 and lists the available keys."""
+    pack = _make_test_pack(tmp_path)
+    rc = engage.main(
+        [
+            "run",
+            "--specialist",
+            "nope",
+            "--engagement",
+            "/tmp/e",
+            "--instructions",
+            "/tmp/i.md",
+            "--artifact",
+            "/tmp/a.apk",
+            "--specialist-pack",
+            str(pack),
+        ]
+    )
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "unknown specialist" in err
+    assert "myspec" in err and "broken" in err
+
+
+def test_main_run_specialist_builds_temp_pack_and_resolves_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--specialist maps the profiles onto the standard filenames and resolves
+    the entry's image through the variant scheme, then reaches run_chain."""
+    pack = _make_test_pack(tmp_path)
+    seen: dict[str, Any] = {}
+
+    def fake_run_chain(args: argparse.Namespace) -> int:
+        seen["ns"] = args
+        profiles = Path(args.specialist_pack) / "profiles"
+        seen["explore_text"] = (profiles / "engagement-explore.md").read_text(
+            encoding="utf-8"
+        )
+        seen["audit_text"] = (profiles / "audit-verify.md").read_text(encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(engage, "run_chain", fake_run_chain)
+    monkeypatch.setattr(engage, "_docker_image_exists", lambda img: True)
+    rc = engage.main(
+        [
+            "run",
+            "--specialist",
+            "myspec",
+            "--engagement",
+            str(tmp_path / "e"),
+            "--instructions",
+            "/tmp/i.md",
+            "--artifact",
+            "/tmp/a.apk",
+            "--specialist-pack",
+            str(pack),
+            "--sandbox-image",
+            "ghcr.io/the-m0p/wowbagger-base",
+        ]
+    )
+    assert rc == 0
+    assert seen["explore_text"] == "# explorer\n"
+    assert seen["audit_text"] == "# auditor\n"
+    assert seen["ns"].sandbox_image == "ghcr.io/the-m0p/wowbagger-re"
+
+
+def test_list_specialists_text_and_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """engage specialists prints keys/images/triggers, flags missing profile
+    files, and --json emits the same data machine-readably."""
+    pack = _make_test_pack(tmp_path)
+    rc = engage.main(["specialists", "--specialist-pack", str(pack)])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "myspec" in out and "broken" in out
+    assert "re" in out  # image column
+    assert "any: binary:apk" in out  # trigger column
+    assert "MISSING profile file" in out
+
+    rc = engage.main(["specialists", "--specialist-pack", str(pack), "--json"])
+    data = json.loads(capsys.readouterr().out)
+    assert data["pack"] == str(pack.resolve())
+    by_key = {s["key"]: s for s in data["specialists"]}
+    assert set(by_key) == {"myspec", "broken"}
+    assert by_key["myspec"]["profiles_ok"] is True
+    assert by_key["broken"]["profiles_ok"] is False
+    assert by_key["myspec"]["image"] == "re"
+
+
+def test_list_specialists_missing_pack(tmp_path: Path, capsys) -> None:
+    """A pack without specialists.json exits 2 with a clear error."""
+    rc = engage.main(["specialists", "--specialist-pack", str(tmp_path / "nope")])
+    assert rc == 2
+    assert "specialists.json" in capsys.readouterr().err
