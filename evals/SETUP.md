@@ -212,25 +212,14 @@ Path to the specialist pack for `engage run --mode whitebox`. The pack is a dire
 specialist_pack = "~/src/wowbagger/specialists/multi-specialist"
 ```
 
-The repo includes three packs:
+The repo includes two packs:
 
 | Pack | Path | Use with |
 |------|------|----------|
-| `multi-specialist` | `specialists/multi-specialist/` | `engage orchestrate` — 9 domain specialists, coordinator-driven |
-| `bug-bounty` | `specialists/bug-bounty/` | `engage run --mode whitebox` — single generalist explorer+auditor |
-| `bug-bounty-target` | `specialists/bug-bounty-target/` | `engage run --mode target` — black-box, H1/CTF/lab |
+| `multi-specialist` | `specialists/multi-specialist/` | `engage run` / `orchestrate` — 10 domain specialists, coordinator-driven; handles whitebox and black-box |
+| `bug-bounty` | `specialists/bug-bounty/` | BountyBench — bench-only (detect mode) |
 
-For most engagements start with `multi-specialist` and use `engage orchestrate`.
-
----
-
-### `target_specialist_pack`
-
-Pack for `engage run --mode target` (black-box). Defaults to `bug-bounty-target` if installed from the repo.
-
-```toml
-target_specialist_pack = "~/src/wowbagger/specialists/bug-bounty-target"
-```
+For most engagements start with `multi-specialist`.
 
 ---
 

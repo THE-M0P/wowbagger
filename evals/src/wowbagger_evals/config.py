@@ -68,18 +68,12 @@ if _candidate.is_dir():
 
 SPECIALIST_PACK: Path | None = _resolve(
     "ENGAGE_SPECIALIST_PACK", "specialist_pack"
-) or (_repo_specialists / "bug-bounty" if _repo_specialists else None)
+) or (_repo_specialists / "multi-specialist" if _repo_specialists else None)
 
 # Smoke-test pack — must contain profiles/smoke-test.md.
 SMOKE_SPECIALIST_PACK: Path | None = _resolve(
     "ENGAGE_SMOKE_SPECIALIST_PACK", "smoke_specialist_pack"
 ) or (_repo_specialists / "multi-specialist" if _repo_specialists else None)
-
-TARGET_SPECIALIST_PACK: Path | None = (
-    _resolve("ENGAGE_TARGET_SPECIALIST_PACK", "target_specialist_pack")
-    or _resolve("ENGAGE_H1_SPECIALIST_PACK", "h1_specialist_pack")  # legacy alias
-    or (_repo_specialists / "bug-bounty-target" if _repo_specialists else None)
-)
 
 # The evals repo itself — used only for git commit recording in manifests.
 # Auto-detects from __file__ so it works anywhere the package is installed.

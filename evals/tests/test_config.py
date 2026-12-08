@@ -22,8 +22,6 @@ _ENV_KEYS = (
     "STRIX_BIN",
     "ENGAGE_SPECIALIST_PACK",
     "ENGAGE_SMOKE_SPECIALIST_PACK",
-    "ENGAGE_TARGET_SPECIALIST_PACK",
-    "ENGAGE_H1_SPECIALIST_PACK",
     "ENGAGE_EVALS_REPO",
     "ENGAGE_RUNS_DIR",
     "ENGAGE_NUCLEI_TEMPLATES",
@@ -82,9 +80,8 @@ def test_defaults_with_nothing_set(clean_env, monkeypatch) -> None:
     # Auto-detected from this checkout: the repo has specialists/ + containers/.
     if (REPO_ROOT / "specialists").is_dir():
         expected = {
-            "SPECIALIST_PACK": REPO_ROOT / "specialists" / "bug-bounty",
+            "SPECIALIST_PACK": REPO_ROOT / "specialists" / "multi-specialist",
             "SMOKE_SPECIALIST_PACK": REPO_ROOT / "specialists" / "multi-specialist",
-            "TARGET_SPECIALIST_PACK": REPO_ROOT / "specialists" / "bug-bounty-target",
             "RUNS_DIR": REPO_ROOT / "wowbagger-runs",
             "EVALS_REPO_DIR": REPO_ROOT / "evals",
         }
@@ -101,7 +98,6 @@ def test_config_file_values(monkeypatch, tmp_path: Path) -> None:
                 'strix = "/opt/strix/bin/strix"',
                 'specialist_pack = "~/packs/bb"',
                 'smoke_specialist_pack = "~/packs/smoke"',
-                'h1_specialist_pack = "~/packs/h1"',
                 'evals_repo_dir = "/repo/evals"',
                 'runs_dir = "/out/runs"',
                 'nuclei_templates_dir = "/tpl/nuclei"',
@@ -123,7 +119,6 @@ def test_config_file_values(monkeypatch, tmp_path: Path) -> None:
         "STRIX_BIN": Path("/opt/strix/bin/strix"),
         "SPECIALIST_PACK": Path("~/packs/bb").expanduser(),
         "SMOKE_SPECIALIST_PACK": Path("~/packs/smoke").expanduser(),
-        "TARGET_SPECIALIST_PACK": Path("~/packs/h1").expanduser(),
         "EVALS_REPO_DIR": Path("/repo/evals"),
         "RUNS_DIR": Path("/out/runs"),
         "NUCLEI_TEMPLATES_DIR": Path("/tpl/nuclei"),
@@ -154,20 +149,6 @@ def test_env_beats_config_file(monkeypatch, tmp_path: Path) -> None:
     env_pack = Path("/from/env")
     assert env_pack == cfg.SPECIALIST_PACK
     assert cfg.LLM == "env-llm"
-
-
-def test_legacy_h1_alias(monkeypatch) -> None:
-    cfg = _reload(monkeypatch, ENGAGE_H1_SPECIALIST_PACK="/alias/pack")
-    alias_pack = Path("/alias/pack")
-    assert alias_pack == cfg.TARGET_SPECIALIST_PACK
-    # Explicit target pack wins over the legacy alias.
-    cfg = _reload(
-        monkeypatch,
-        ENGAGE_H1_SPECIALIST_PACK="/alias/pack",
-        ENGAGE_TARGET_SPECIALIST_PACK="/target/pack",
-    )
-    target_pack = Path("/target/pack")
-    assert target_pack == cfg.TARGET_SPECIALIST_PACK
 
 
 def test_llm_env_var_parsing(monkeypatch) -> None:

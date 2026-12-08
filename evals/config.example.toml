@@ -6,19 +6,14 @@
 # Env var: STRIX_BIN
 # strix = "~/.local/bin/strix"
 
-# Path to your whitebox specialist pack (whitebox mode default).
+# Path to your default specialist pack (used by engage run / orchestrate).
 # Env var: ENGAGE_SPECIALIST_PACK
-# specialist_pack = "~/src/wowbagger/specialists/bug-bounty"
+# specialist_pack = "~/src/wowbagger/specialists/multi-specialist"
 
 # Path to your smoke-test specialist pack — must contain profiles/smoke-test.md.
 # Defaults to specialist_pack above. Only set this if your default pack lacks smoke-test.md.
 # Env var: ENGAGE_SMOKE_SPECIALIST_PACK
 # smoke_specialist_pack = "~/src/wowbagger/specialists/bug-bounty-cve"
-
-# Path to your target specialist pack (required for --mode target).
-# Also accepted as ENGAGE_H1_SPECIALIST_PACK / h1_specialist_pack for backwards compatibility.
-# Env var: ENGAGE_TARGET_SPECIALIST_PACK
-# target_specialist_pack = "~/src/wowbagger/specialists/bug-bounty-target"
 
 # LLM settings — set these to avoid repeating model flags on every invocation.
 # Use anthropic/<model-id> for Claude (bare claude-* names route to OpenAI backend and fail).

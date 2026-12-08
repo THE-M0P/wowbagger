@@ -574,7 +574,7 @@ def _chain_ns(env: dict, **overrides: Any) -> Namespace:
         "strix": env["strix"],
         "no_notify": True,
         "specialist_pack": None,
-        "codebase": env["tmp"] / "codebase",
+        "codebase": None,
         "instructions": env["instructions"],
         "target": "http://example.com",
         "engagement": env["tmp"] / "eng",
@@ -602,7 +602,6 @@ def _chain_ns(env: dict, **overrides: Any) -> Namespace:
 @pytest.fixture()
 def chain_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     env = _chain_env(tmp_path)
-    monkeypatch.setattr(engage, "_TARGET_SPECIALIST_PACK", env["pack"])
     monkeypatch.setattr(engage, "_DEFAULT_SPECIALIST_PACK", env["pack"])
     monkeypatch.setattr(engage, "_reap_stale_sandbox", lambda *a: None)
     torn_down = []
@@ -645,24 +644,17 @@ def test_run_chain_validation_failures(chain_env, monkeypatch, capsys) -> None:
     assert "strix not found" in capsys.readouterr().err
 
     # No specialist pack configured anywhere
-    monkeypatch.setattr(engage, "_TARGET_SPECIALIST_PACK", None)
+    monkeypatch.setattr(engage, "_DEFAULT_SPECIALIST_PACK", None)
     assert engage.run_chain(_chain_ns(env)) == 2
     assert "specialist_pack not configured" in capsys.readouterr().err
-    monkeypatch.setattr(engage, "_TARGET_SPECIALIST_PACK", env["pack"])
+    monkeypatch.setattr(engage, "_DEFAULT_SPECIALIST_PACK", env["pack"])
 
-    # Unknown mode
-    ns = _chain_ns(env)
-    ns.mode = "weird"
-    assert engage.run_chain(ns) == 2
-    assert "unknown mode" in capsys.readouterr().err
-
-    # Whitebox: missing codebase
-    ns = _chain_ns(env, mode="whitebox")
-    ns.codebase = env["instructions"].parent / "nope"
+    # Whitebox (codebase present): missing codebase dir
+    ns = _chain_ns(env, codebase=env["instructions"].parent / "nope")
     assert engage.run_chain(ns) == 2
     assert "codebase directory not found" in capsys.readouterr().err
     # Whitebox: missing instructions (codebase must exist — it's checked first)
-    ns = _chain_ns(env, mode="whitebox")
+    ns = _chain_ns(env, codebase=env["tmp"] / "codebase")
     ns.codebase.mkdir(parents=True, exist_ok=True)
     ns.instructions = env["strix"].parent / "nope.md"
     assert engage.run_chain(ns) == 2
@@ -922,12 +914,12 @@ def test_orchestrate_validation_failures(
     assert engage.run_orchestrate(ns) == 2
     assert "strix not found" in capsys.readouterr().err
 
-    # No pack configured (mode target → default pack, monkeypatched to None)
-    monkeypatch.setattr(engage, "_TARGET_SPECIALIST_PACK", None)
+    # No pack configured (default pack monkeypatched to None)
+    monkeypatch.setattr(engage, "_DEFAULT_SPECIALIST_PACK", None)
     ns = _orch_ns(env, specialist_pack=None)
     assert engage.run_orchestrate(ns) == 2
     assert "specialist_pack not configured" in capsys.readouterr().err
-    monkeypatch.setattr(engage, "_TARGET_SPECIALIST_PACK", env["pack"])
+    monkeypatch.setattr(engage, "_DEFAULT_SPECIALIST_PACK", env["pack"])
 
     # Missing specialists.json (separate tmp so _chain_env's mkdirs don't collide;
     # _chain_env itself never creates specialists.json)
@@ -1096,29 +1088,11 @@ def test_main_run_validation(
 ) -> None:
     eng = str(tmp_path / "eng")
     monkeypatch.setattr(engage, "run_chain", lambda a: 0)
-    # whitebox without --codebase → argparse error (SystemExit 2)
-    with pytest.raises(SystemExit) as exc:
-        engage.main(
-            [
-                "run",
-                "--mode",
-                "whitebox",
-                "--target",
-                "http://x",
-                "--instructions",
-                str(tmp_path / "i.md"),
-                "--engagement",
-                eng,
-            ]
-        )
-    assert exc.value.code == 2
     # missing --target
     with pytest.raises(SystemExit) as exc:
         engage.main(
             [
                 "run",
-                "--mode",
-                "target",
                 "--instructions",
                 str(tmp_path / "i.md"),
                 "--engagement",
@@ -1128,17 +1102,13 @@ def test_main_run_validation(
     assert exc.value.code == 2
     # missing --instructions
     with pytest.raises(SystemExit) as exc:
-        engage.main(
-            ["run", "--mode", "target", "--target", "http://x", "--engagement", eng]
-        )
+        engage.main(["run", "--target", "http://x", "--engagement", eng])
     assert exc.value.code == 2
     # missing --engagement (argparse-level required)
     with pytest.raises(SystemExit) as exc:
         engage.main(
             [
                 "run",
-                "--mode",
-                "target",
                 "--target",
                 "http://x",
                 "--instructions",
@@ -1152,8 +1122,6 @@ def test_main_run_validation(
         engage.main(
             [
                 "run",
-                "--mode",
-                "target",
                 "--target",
                 "http://x",
                 "--instructions",
@@ -1174,8 +1142,6 @@ def test_main_run_validation(
         engage.main(
             [
                 "run",
-                "--mode",
-                "target",
                 "--target",
                 "http://x",
                 "--instructions",
@@ -1197,10 +1163,6 @@ def test_main_orchestrate_validation_and_build_error(
         engage.main(
             [
                 "orchestrate",
-                "--mode",
-                "whitebox",
-                "--target",
-                "http://x",
                 "--instructions",
                 str(tmp_path / "i.md"),
                 "--engagement",
@@ -1212,21 +1174,6 @@ def test_main_orchestrate_validation_and_build_error(
         engage.main(
             [
                 "orchestrate",
-                "--mode",
-                "target",
-                "--instructions",
-                str(tmp_path / "i.md"),
-                "--engagement",
-                eng,
-            ]
-        )
-    assert exc.value.code == 2
-    with pytest.raises(SystemExit) as exc:
-        engage.main(
-            [
-                "orchestrate",
-                "--mode",
-                "target",
                 "--target",
                 "http://x",
                 "--engagement",
@@ -1239,8 +1186,6 @@ def test_main_orchestrate_validation_and_build_error(
         engage.main(
             [
                 "orchestrate",
-                "--mode",
-                "target",
                 "--target",
                 "http://x",
                 "--instructions",
@@ -1260,8 +1205,6 @@ def test_main_orchestrate_validation_and_build_error(
         engage.main(
             [
                 "orchestrate",
-                "--mode",
-                "target",
                 "--target",
                 "http://x",
                 "--instructions",

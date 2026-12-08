@@ -108,8 +108,6 @@ def _run(env: dict, capsys, rounds: int = 3, stop_on_dry: int = 2) -> int:
     args = parser.parse_args(
         [
             "run",
-            "--mode",
-            "target",
             "--target",
             "http://example.com",
             "--instructions",

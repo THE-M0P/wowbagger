@@ -93,8 +93,6 @@ def _run(
 ) -> int:
     cmd = [
         "run",
-        "--mode",
-        "target",
         "--target",
         "http://example.com",
         "--instructions",
@@ -675,8 +673,6 @@ def test_parallel_batch_runs_concurrently(env, capsys, monkeypatch):
     args = parser.parse_args(
         [
             "orchestrate",
-            "--mode",
-            "target",
             "--target",
             "http://example.com",
             "--instructions",

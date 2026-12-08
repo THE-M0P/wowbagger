@@ -1102,28 +1102,9 @@ def test_default_registry(monkeypatch: pytest.MonkeyPatch) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_main_run_requires_codebase_for_whitebox(capsys) -> None:
-    with pytest.raises(SystemExit) as excinfo:
-        engage.main(
-            [
-                "run",
-                "--mode",
-                "whitebox",
-                "--engagement",
-                "chain-dir",
-                "--target",
-                "http://x",
-                "--instructions",
-                "instructions.md",
-            ]
-        )
-    assert excinfo.value.code == 2
-    assert "--codebase" in capsys.readouterr().err
-
-
 def test_main_run_requires_target_and_instructions(capsys) -> None:
     with pytest.raises(SystemExit) as excinfo:
-        engage.main(["run", "--mode", "target", "--engagement", "chain-dir"])
+        engage.main(["run", "--engagement", "chain-dir"])
     assert excinfo.value.code == 2
     err = capsys.readouterr().err
     assert "--target" in err
@@ -1156,7 +1137,7 @@ def test_build_parser_subcommands() -> None:
     parser = engage.build_parser()
     args = parser.parse_args(["run", "--engagement", "/e"])
     assert args.command == "run"
-    assert args.mode == "whitebox"
+    assert args.codebase is None
     assert args.rounds == 5
     orch = parser.parse_args(["orchestrate", "--engagement", "/e"])
     assert orch.rounds == 999  # replaced by rounds_per_specialist semantics

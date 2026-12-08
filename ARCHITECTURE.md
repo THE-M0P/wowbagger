@@ -50,13 +50,12 @@ happens inside Strix.
 Every path and setting resolves with the priority **CLI flag > env var > config file >
 auto-detect > default** (`evals/src/wowbagger_evals/config.py`). The config file is
 `~/.config/wowbagger-evals/config.toml` (copy `evals/config.example.toml` to start).
-Notable keys: `strix` (binary path), `specialist_pack` / `target_specialist_pack` /
+Notable keys: `strix` (binary path), `specialist_pack` /
 `smoke_specialist_pack`, `sandbox_image`, `llm` / `llm_api_base` / `llm_api_key`,
 `context_window`, `explore_turns`, `audit_turns`, `wrap_up_at_pressure`.
 
 When installed editable from the repo, the specialist packs are auto-detected from the
-repo layout (`specialists/bug-bounty`, `specialists/multi-specialist`,
-`specialists/bug-bounty-target`).
+repo layout (`specialists/multi-specialist`, `specialists/bug-bounty`).
 
 ### 1.2 `engage run` — the explore→audit chain
 
@@ -323,13 +322,12 @@ main, `sha-<short>`, version tags), with GHA layer caching, linux/amd64 only.
 
 ## 4. Specialist packs (specialists/)
 
-A pack is a directory of **Markdown files only** — no code. Three ships:
+A pack is a directory of **Markdown files only** — no code. Two ship:
 
 | Pack | Used by | Contents |
 |------|---------|----------|
-| `bug-bounty/` | `engage run --mode whitebox` | `engagement-explore.md` + `audit-verify.md` (+ `detect-compact.md` for benchmarks), templates, `AGENTS.md` |
-| `bug-bounty-target/` | `engage run --mode target` | explorer + auditor for black-box, templates incl. `instructions.md` (scope, out-of-scope, test accounts, program notes) |
-| `multi-specialist/` | `engage orchestrate` + `smoke` | 9 domain explorer/auditor pairs + `smoke-test.md` + `specialists.json` |
+| `multi-specialist/` | `engage run` / `orchestrate` + `smoke` | 10 domain explorer/auditor pairs + `smoke-test.md` + `specialists.json`; handles whitebox and black-box (pass `--codebase` for source) |
+| `bug-bounty/` | BountyBench | `engagement-explore.md` + `audit-verify.md` (+ `detect-compact.md` for benchmarks), templates, `AGENTS.md` — bench-only |
 
 An explorer profile defines: the mission, the **attacker boundary** (what it may/may
 not do — e.g. "you may send state-changing requests, do not destroy the instance"),
@@ -430,7 +428,7 @@ wowbagger/
                               bountybench adapter, config, tests
     config.example.toml
     SETUP.md                  full setup guide
-  specialists/                profile packs (bug-bounty, bug-bounty-target, multi-specialist)
+  specialists/                profile packs (multi-specialist, bug-bounty)
   .github/workflows/          docker-image.yml → GHCR
 ```
 

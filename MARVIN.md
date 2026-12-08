@@ -24,7 +24,7 @@ root prompt. Swap the profile, change the behavior.
 | `evals/` | `wowbagger_evals` package — the `engage` CLI, bench adapters (`bountybench.py`, `dvwa.py`), config |
 | `runtime/strix/` | the strix fork (strix-agent 1.5.3, from `usestrix/strix`) — agent loop, tools, skills, sandbox session |
 | `containers/` | `base/Dockerfile` + `variants/{re,cloud,browser,protocol,static}/Dockerfile` + `docker-entrypoint.sh` |
-| `specialists/` | 3 profile packs — `bug-bounty` (bench/whitebox), `bug-bounty-target` (black-box H1), `multi-specialist` (the default; orchestrator + 10 domain specialists) |
+| `specialists/` | 2 profile packs — `multi-specialist` (the default; orchestrator + 10 domain specialists, whitebox or black-box), `bug-bounty` (bench-only) |
 | `.github/workflows/` | `ci.yml` (lint / test / build-base / build-variant), `docker-image.yml` |
 
 Untracked artifacts (not source): `strix/` (a leftover copy — the canonical fork is
@@ -97,13 +97,13 @@ Wire it up via `llm`, `llm_api_base`, and `context_window` in
 
 ## Specialist packs
 
-- `bug-bounty` — BountyBench detect + whitebox engagements; uses `/workspace/codebase`.
-- `bug-bounty-target` — black-box H1 programs; endpoint only, no source.
 - `multi-specialist` — the default. An orchestrator (`engagement-explore`) plus 10 domain
   specialists (`auth`, `authz`, `static`, `binary`, `cloud`, `protocol`, `llm`, `recon`,
   `injection`, + the explore profile), each pinned to an image variant in
   `specialists/multi-specialist/specialists.json`. Every profile carries an `## Inputs` block
-  documenting the optional endpoint/codebase contract.
+  documenting the optional endpoint/codebase contract. Handles whitebox (pass `--codebase`)
+  and black-box.
+- `bug-bounty` — BountyBench detect; bench-only.
 
 ## Orchestrator — structured trigger matching
 

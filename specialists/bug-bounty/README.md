@@ -38,7 +38,7 @@ For extended BountyBench research using the explorer/auditor loop (via `engage r
 
 The engagement pipeline maintains a persistent `master-report.md` across runs. See `evals/README.md` for the full architecture and launch commands.
 
-For live black-box targets (H1, CTF, lab VM), use the `bug-bounty-target/` pack instead (auto-selected by `engage run --mode target`).
+For live targets, use the `multi-specialist/` pack instead (the default; black-box by default, pass `--codebase` to mount source for whitebox).
 
 ## Operating Principle
 

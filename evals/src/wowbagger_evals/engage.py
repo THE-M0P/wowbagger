@@ -58,7 +58,6 @@ from wowbagger_evals.config import SMOKE_SPECIALIST_PACK as _SMOKE_SPECIALIST_PA
 from wowbagger_evals.config import SPECIALIST_PACK as _DEFAULT_SPECIALIST_PACK
 from wowbagger_evals.config import STRIX_BIN as _STRIX_DEFAULT
 from wowbagger_evals.config import STRIX_HOME as _STRIX_HOME
-from wowbagger_evals.config import TARGET_SPECIALIST_PACK as _TARGET_SPECIALIST_PACK
 from wowbagger_evals.config import WRAP_UP_AT_PRESSURE as _WRAP_UP_AT_PRESSURE_DEFAULT
 from wowbagger_evals.specialist_matching import (
     fold_surface_events,
@@ -1478,7 +1477,9 @@ def _build_and_run_target(
 
 
 def run_chain(args: argparse.Namespace) -> int:
-    mode = args.mode
+    # Mode is derived from --codebase presence: a mounted source tree makes it
+    # whitebox; URL-only is black-box. There is no explicit --mode flag.
+    mode = "whitebox" if args.codebase is not None else "target"
     engagement_dir = args.engagement.expanduser().resolve()
     if args.strix is None:
         print(
@@ -1493,11 +1494,10 @@ def run_chain(args: argparse.Namespace) -> int:
     explore_turns = args.explore_turns
     audit_turns = args.audit_turns
 
-    # Resolve specialist pack: explicit arg wins; otherwise use mode default
+    # Resolve specialist pack: explicit arg wins; otherwise the configured
+    # default pack (multi-specialist). Whitebox and black-box share one pack.
     if args.specialist_pack is not None:
         specialist_pack = args.specialist_pack.expanduser().resolve()
-    elif mode == "target":
-        specialist_pack = _TARGET_SPECIALIST_PACK
     else:
         specialist_pack = _DEFAULT_SPECIALIST_PACK
 
@@ -1540,7 +1540,7 @@ def run_chain(args: argparse.Namespace) -> int:
         if not instructions_file.is_file():
             print(
                 f"engage: instructions file not found: {instructions_file}\n"
-                f"  Copy specialists/bug-bounty/templates/instructions.md to that path "
+                f"  Copy specialists/multi-specialist/templates/instructions.md to that path "
                 f"and fill it in before running.",
                 file=sys.stderr,
             )
@@ -1568,7 +1568,7 @@ def run_chain(args: argparse.Namespace) -> int:
         if not instructions_file.is_file():
             print(
                 f"engage: instructions file not found: {instructions_file}\n"
-                f"  Copy specialists/bug-bounty-target/templates/instructions.md to that path "
+                f"  Copy specialists/multi-specialist/templates/instructions.md to that path "
                 f"and fill it in before running.",
                 file=sys.stderr,
             )
@@ -2916,8 +2916,6 @@ def run_orchestrate(args: argparse.Namespace) -> int:
 
     if args.specialist_pack is not None:
         specialist_pack = args.specialist_pack.expanduser().resolve()
-    elif args.mode == "target":
-        specialist_pack = _TARGET_SPECIALIST_PACK
     else:
         specialist_pack = _DEFAULT_SPECIALIST_PACK
 
@@ -2968,7 +2966,7 @@ def run_orchestrate(args: argparse.Namespace) -> int:
         _log(f"resuming interrupted specialist: {current}")
 
     _log(
-        f"orchestrate start — dir={engagement_dir.name}  mode={args.mode}  "
+        f"orchestrate start — dir={engagement_dir.name}  "
         f"rounds_per_specialist={args.rounds_per_specialist}  "
         f"already exhausted: {state['exhausted'] or 'none'}"
     )
@@ -3120,14 +3118,6 @@ def run_orchestrate(args: argparse.Namespace) -> int:
 
 
 def _add_run_args(p: argparse.ArgumentParser) -> None:
-    # Mode
-    p.add_argument(
-        "--mode",
-        choices=["whitebox", "target"],
-        default="whitebox",
-        help="whitebox: source code + running container; target: black-box live URL (H1, CTF, lab)",
-    )
-
     # Chain config
     p.add_argument(
         "--engagement",
@@ -3196,12 +3186,15 @@ def _add_run_args(p: argparse.ArgumentParser) -> None:
     )
 
     # Whitebox-only args
-    wb = p.add_argument_group("Whitebox mode (--mode whitebox)")
+    wb = p.add_argument_group("Whitebox (pass --codebase to mount source)")
     wb.add_argument(
         "--codebase",
         type=Path,
         metavar="DIR",
-        help="path to the target's source code directory (required for whitebox mode)",
+        help=(
+            "path to the target's source code directory; mounted at "
+            "/workspace/codebase (whitebox). Omit for black-box."
+        ),
     )
 
     # Strix + model
@@ -3216,10 +3209,7 @@ def _add_run_args(p: argparse.ArgumentParser) -> None:
         type=Path,
         default=None,
         metavar="DIR",
-        help=(
-            "specialist pack directory — "
-            "defaults to bug-bounty-target for target mode, bug-bounty for whitebox mode"
-        ),
+        help="specialist pack directory (defaults to the configured pack)",
     )
     p.add_argument(
         "--llm",
@@ -3657,8 +3647,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "run":
-        if args.mode == "whitebox" and not args.codebase:
-            parser.error("--codebase is required for --mode whitebox")
         if not args.target:
             parser.error("--target is required")
         if not args.instructions:
@@ -3670,8 +3658,6 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     if args.command == "orchestrate":
-        if args.mode == "whitebox" and not args.codebase:
-            parser.error("--codebase is required for --mode whitebox")
         if not args.target:
             parser.error("--target is required")
         if not args.instructions:

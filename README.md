@@ -184,9 +184,8 @@ SecLists is pre-installed at `/opt/SecLists`.
 
 | Pack | Command | Use case | Profiles |
 |------|---------|----------|---------|
-| [`specialists/multi-specialist/`](specialists/multi-specialist/) | `engage orchestrate` | Whitebox · smoke test | 9 explorers + 9 auditors + smoke-test |
-| [`specialists/bug-bounty-target/`](specialists/bug-bounty-target/) | `engage run --mode target` | Black-box (H1, CTF, lab) | explorer + auditor |
-| [`specialists/bug-bounty/`](specialists/bug-bounty/) | `engage run --mode whitebox` | Whitebox (source + container) | explorer + auditor |
+| [`specialists/multi-specialist/`](specialists/multi-specialist/) | `engage run` / `engage orchestrate` | Whitebox or black-box — pass `--codebase` to mount source | 10 domain specialists + smoke-test |
+| [`specialists/bug-bounty/`](specialists/bug-bounty/) | BountyBench | Bench-only (detect mode) | detect-compact + audit-verify |
 
 Each specialist pack is a directory of Markdown profiles. Profiles are the only thing the agent sees — swap them to change behavior without touching any code.
 
@@ -217,7 +216,7 @@ Full config reference: [evals/README.md](evals/README.md)
 wowbagger/
   containers/      Kali-based Dockerfile + helper scripts (nmap-parse, ffuf-parse, …)
   evals/           engage CLI — run / orchestrate / smoke / watch
-  specialists/     specialist profile packs (multi-specialist / bug-bounty / bug-bounty-target)
+  specialists/     specialist profile packs (multi-specialist / bug-bounty)
   .github/
     workflows/
       docker-image.yml   builds and pushes to GHCR on containers/ changes

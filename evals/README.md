@@ -94,9 +94,8 @@ or via environment variables:
 | Env var | Config key | What it sets |
 |---------|------------|--------------|
 | `STRIX_BIN` | `strix` | Path to strix binary (auto-detected if strix is in PATH) |
-| `ENGAGE_SPECIALIST_PACK` | `specialist_pack` | Whitebox specialist profiles |
+| `ENGAGE_SPECIALIST_PACK` | `specialist_pack` | Default specialist profiles (run + orchestrate) |
 | `ENGAGE_SMOKE_SPECIALIST_PACK` | `smoke_specialist_pack` | Smoke-test specialist profiles (defaults to `specialist_pack` if unset) |
-| `ENGAGE_TARGET_SPECIALIST_PACK` | `target_specialist_pack` | Target specialist profiles (also accepts legacy `ENGAGE_H1_SPECIALIST_PACK`) |
 | `ENGAGE_SANDBOX_IMAGE` | `sandbox_image` | Docker image for every run |
 | `LLM_API_KEY` | — | API key (Anthropic or proxy) |
 | `LLM_API_BASE` | — | API base URL (for local models / liteLLM proxy) |
@@ -132,9 +131,8 @@ wowbagger/
     config.example.toml
     SETUP.md
   specialists/           ← specialist packs
-    bug-bounty/          ← whitebox mode (source + container)
-    multi-specialist/    ← orchestrate + smoke (9 explorers, 9 auditors)
-    bug-bounty-target/   ← target mode (H1, CTF, lab)
+    multi-specialist/    ← the default pack (whitebox or black-box; run + orchestrate + smoke)
+    bug-bounty/          ← BountyBench (bench-only)
   .github/
     workflows/
       docker-image.yml   ← builds and pushes image to GHCR
