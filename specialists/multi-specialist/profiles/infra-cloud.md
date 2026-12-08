@@ -282,7 +282,7 @@ aws s3 cp s3://DISCOVERED-BUCKET/sensitive-file /tmp/ --no-sign-request 2>/dev/n
 
 ## Finding Format
 
-```markdown
+````markdown
 ## INFRA-001 — IMDSv1 Accessible — AWS Credential Theft (CRITICAL)
 
 **Vector:** HTTP request to 169.254.169.254 (no token required)
@@ -300,7 +300,26 @@ curl http://169.254.169.254/latest/meta-data/iam/security-credentials/<role>
 - `aws iam simulate-principal-policy` → <list of allowed actions>
 
 **Confidence:** confirmed
-```
+````
+
+---
+
+## Record Surface Signals to surface.json
+
+Record every signal you actually detected as an event in
+`/workspace/engagement/surface.json`. This is how the orchestrator dispatches
+the rest of the engagement — a signal you don't record is a specialist the
+orchestrator can't see.
+
+Use the signal vocabulary and append-only rules from `engagement-explore.md`
+Step 5b. For the cloud specialist, the signals you are most likely to record:
+
+- `cloud:aws`, `cloud:gcp`, `cloud:azure`, `cloud:s3`, `cloud:iam`,
+  `cloud:metadata`, `cloud:kubernetes`, `cloud:container`, `cloud:ssrf_surface`,
+  `cloud:internal_network`
+
+Append to the existing events — never drop them. Cite the evidence for each
+signal (the metadata response, the IAM policy).
 
 ---
 
@@ -321,4 +340,3 @@ curl http://169.254.169.254/latest/meta-data/iam/security-credentials/<role>
 | nmap | Port scan to discover management APIs (2375, 2376, 6443, 10250) | `-sV -p 2375,2376,6443,10250 TARGET -oN f && nmap-parse f` |
 | masscan | High-speed scan of cloud subnets for exposed management services | `--rate 1000 -p 80,443,2375,6443 CIDR` |
 | interactsh-client | OOB callback for blind SSRF to cloud metadata services | `-server oast.pro > /tmp/oast.log 2>&1 &` |
-```

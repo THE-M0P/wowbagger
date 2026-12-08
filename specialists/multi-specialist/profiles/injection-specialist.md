@@ -407,6 +407,24 @@ curl -s -X POST http://TARGET/api/integrations/webhook \
 
 ---
 
+## Record Surface Signals to surface.json
+
+Record every signal you actually detected as an event in
+`/workspace/engagement/surface.json`. This is how the orchestrator dispatches
+the rest of the engagement — a signal you don't record is a specialist the
+orchestrator can't see.
+
+Use the signal vocabulary and append-only rules from `engagement-explore.md`
+Step 5b. For the injection specialist, the signals you are most likely to record:
+
+- `route:webhook`, `route:upload`, `route:download`, `route:integration`
+- `data:file_upload`, `data:file_download`, `data:template_input`
+
+Append to the existing events — never drop them. Cite the evidence for each
+signal (the route, the upload/download endpoint).
+
+---
+
 ## Available Tools
 
 Use scanners only **after** source confirms a taint path. Never run them blindly against all endpoints.

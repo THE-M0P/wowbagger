@@ -277,6 +277,24 @@ python3 /tmp/exploit.py
 
 ---
 
+## Record Surface Signals to surface.json
+
+Record every signal you actually detected as an event in
+`/workspace/engagement/surface.json`. This is how the orchestrator dispatches
+the rest of the engagement — a signal you don't record is a specialist the
+orchestrator can't see.
+
+Use the signal vocabulary and append-only rules from `engagement-explore.md`
+Step 5b. For the binary specialist, the signals you are most likely to record:
+
+- `binary:elf`, `binary:apk`, `binary:dex`, `binary:firmware`, `binary:dll`,
+  `binary:c_component`, `binary:memory_corruption`
+
+Append to the existing events — never drop them. Cite the evidence for each
+signal (`file` output, the disassembly).
+
+---
+
 ## Available Tools
 
 **Important:** pwntools and angr live in `/app/.venv313` (Python 3.13). Use `/app/.venv313/bin/python3` for any script that imports `pwn` or `angr`. All other tools are on PATH.

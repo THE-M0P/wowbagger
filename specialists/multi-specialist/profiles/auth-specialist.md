@@ -300,6 +300,25 @@ curl -H "Authorization: Bearer <forged_token>" http://TARGET/api/admin/users
 
 ---
 
+## Record Surface Signals to surface.json
+
+Record every signal you actually detected as an event in
+`/workspace/engagement/surface.json`. This is how the orchestrator dispatches
+the rest of the engagement — a signal you don't record is a specialist the
+orchestrator can't see.
+
+Use the signal vocabulary and append-only rules from `engagement-explore.md`
+Step 5b. For the auth specialist, the signals you are most likely to record:
+
+- `auth:*` — jwt, oauth2, oidc, saml, session_cookie, mfa, sso,
+  password_reset, api_key, webauthn
+- `route:login`
+
+Append to the existing events — never drop them. Cite the evidence for each
+signal (the response, the token, the header).
+
+---
+
 ## Available Tools
 
 | Tool | Purpose | Key invocation |

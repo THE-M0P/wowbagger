@@ -246,6 +246,25 @@ grpcurl -plaintext -d '{}' TARGET:50051 AdminService/ListUsers
 
 ---
 
+## Record Surface Signals to surface.json
+
+Record every signal you actually detected as an event in
+`/workspace/engagement/surface.json`. This is how the orchestrator dispatches
+the rest of the engagement — a signal you don't record is a specialist the
+orchestrator can't see.
+
+Use the signal vocabulary and append-only rules from `engagement-explore.md`
+Step 5b. For the protocol specialist, the signals you are most likely to record:
+
+- `service:grpc`, `service:websocket`, `service:redis`, `service:postgres`,
+  `service:mysql`, `service:smtp`, `service:ldap`, `service:mqtt`,
+  `service:non_http_port`
+
+Append to the existing events — never drop them. Cite the evidence for each
+signal (the port scan, the protocol handshake).
+
+---
+
 ## Available Tools
 
 | Tool | Purpose | Key invocation |

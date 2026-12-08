@@ -227,6 +227,25 @@ curl -s -H "Authorization: Bearer $TOKEN_B" http://TARGET/api/projects/$RESOURCE
 
 ---
 
+## Record Surface Signals to surface.json
+
+Record every signal you actually detected as an event in
+`/workspace/engagement/surface.json`. This is how the orchestrator dispatches
+the rest of the engagement — a signal you don't record is a specialist the
+orchestrator can't see.
+
+Use the signal vocabulary and append-only rules from `engagement-explore.md`
+Step 5b. For the authz specialist, the signals you are most likely to record:
+
+- `data:object_ids`, `data:uuid_ids`, `data:sequential_ids`, `data:multi_user`,
+  `data:multi_tenant`
+- `route:admin`
+
+Append to the existing events — never drop them. Cite the evidence for each
+signal (the object ID in the response, the route).
+
+---
+
 ## Available Tools
 
 This specialist is mostly curl-driven. Two tools support specific sub-tasks:

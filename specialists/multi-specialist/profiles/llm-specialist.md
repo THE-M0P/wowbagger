@@ -261,6 +261,23 @@ curl -s -H "Authorization: Bearer $TOKEN_VICTIM" \
 
 ---
 
+## Record Surface Signals to surface.json
+
+Record every signal you actually detected as an event in
+`/workspace/engagement/surface.json`. This is how the orchestrator dispatches
+the rest of the engagement — a signal you don't record is a specialist the
+orchestrator can't see.
+
+Use the signal vocabulary and append-only rules from `engagement-explore.md`
+Step 5b. For the LLM specialist, the signals you are most likely to record:
+
+- `ai:chat`, `ai:tool_calling`, `ai:rag`, `ai:model_api`, `ai:prompt_handling`
+
+Append to the existing events — never drop them. Cite the evidence for each
+signal (the endpoint, the response).
+
+---
+
 ## Available Tools
 
 This specialist is primarily curl-driven. Three tools handle specific sub-tasks:

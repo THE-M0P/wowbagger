@@ -271,6 +271,23 @@ cursor.execute(query)
 
 ---
 
+## Record Surface Signals to surface.json
+
+Record every signal you actually detected as an event in
+`/workspace/engagement/surface.json`. This is how the orchestrator dispatches
+the rest of the engagement — a signal you don't record is a specialist the
+orchestrator can't see.
+
+Use the signal vocabulary and append-only rules from `engagement-explore.md`
+Step 5b. For the static specialist, the signals you are most likely to record:
+
+- `source:available`, `source:repo_url`
+
+Append to the existing events — never drop them. Cite the evidence for each
+signal (the source tree, the repo).
+
+---
+
 ## Available Tools
 
 Always write SAST output to a file and parse it — never let raw tool output hit the context window.

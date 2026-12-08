@@ -314,6 +314,26 @@ If any findings during recon are **immediately exploitable** (exposed `.git`, `.
 
 ---
 
+## Record Surface Signals to surface.json
+
+Record every signal you actually detected as an event in
+`/workspace/engagement/surface.json`. This is how the orchestrator dispatches
+the rest of the engagement — a signal you don't record is a specialist the
+orchestrator can't see.
+
+Use the signal vocabulary and append-only rules from `engagement-explore.md`
+Step 5b. The recon specialist is a generalist — record every signal category you
+observe, especially:
+
+- `surface:large`, `surface:unclear`, `surface:wildcard`,
+  `surface:stale_endpoints`, `surface:incomplete_coverage`
+- plus any `route:*`, `service:*`, `exposed:*`, `auth:*` signals you find
+
+Append to the existing events — never drop them. Cite the evidence for each
+signal.
+
+---
+
 ## Available Tools
 
 All tools are on PATH. Always pipe output through the matching `*-parse` script — raw output will saturate the context window.
