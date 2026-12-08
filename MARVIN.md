@@ -7,6 +7,9 @@ it points at the detailed docs instead of duplicating them:
 - `evals/AGENTS.md` — bench/eval operating rules (BountyBench + DVWA); **read before touching evals**
 - `README.md` + `evals/SETUP.md` — quick start and full setup
 - `CONTRIBUTING.md` — contribution conventions
+- `~/ai-lab/docs/runbooks/artifact-mode-and-decompile.md` — **in-flight work**: the
+  artifact-only input mode (Phase 1, code+tests written but UNCOMMITTED) plus the decompile
+  specialist plan (Phases 2–4). Read its "Current state" section before continuing this work.
 
 ## What this is
 
@@ -34,8 +37,12 @@ Untracked artifacts (not source): `strix/` (a leftover copy — the canonical fo
 
 ```bash
 # config lives at ~/.config/wowbagger-evals/config.toml (template: evals/config.example.toml)
-engage run --mode whitebox --codebase <dir> --target http://localhost:PORT   # source + live app
-engage run --mode target  --target https://app.example.com                   # black-box URL only
+# at least ONE of --target / --codebase / --artifact is required; --instructions always is.
+# (--mode was removed in d7f61f81 — the mode is derived from which inputs you pass.)
+engage run --target https://app.example.com --instructions ...   # black-box URL only
+engage run --codebase <dir> --target http://localhost:PORT ...   # source + live app (whitebox)
+engage run --codebase <dir> --instructions ...                   # codebase-only, no running app
+engage run --artifact app.apk --instructions ...                 # artifact-only (Phase 1, in-flight)
 engage smoke                              # tool-availability check vs the sandbox image
 engage smoke --sandbox-image wowbagger-re:local   # one variant only
 engage watch                              # follow the newest run
