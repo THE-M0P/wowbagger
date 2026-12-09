@@ -43,12 +43,16 @@ import time
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from http import client as _http_client
 from http import cookiejar
 from pathlib import Path
 from typing import Any
 
+from wowbagger_evals.common import (
+    count_llm_turns as _count_llm_turns,
+    docker_image_exists as _docker_image_exists,
+    now_iso as _now_iso,
+)
 from wowbagger_evals.config import CONTEXT_WINDOW as _CONTEXT_WINDOW
 from wowbagger_evals.config import DISABLE_STREAMING as _DISABLE_STREAMING
 from wowbagger_evals.config import LLM as _LLM
@@ -99,8 +103,8 @@ def _log(msg: str) -> None:
     print(f"[dvwa] {msg}", flush=True)
 
 
-def _now_iso() -> str:
-    return datetime.now(UTC).replace(microsecond=0).isoformat()
+# _now_iso moved to wowbagger_evals/common.py as now_iso (R-04; imported above
+# under the historical name for dvwa call sites).
 
 
 # ---------------------------------------------------------------------------
@@ -119,8 +123,9 @@ def _docker(*args: str, check: bool = True) -> str:
 
 
 def _image_exists(image: str) -> bool:
-    out = _docker("image", "inspect", image, check=False)
-    return '"Id"' in out
+    # R-04: was output-sniffing ('"Id"' in inspect output); the shared helper checks
+    # the exit code — equivalent for `docker image inspect`.
+    return _docker_image_exists(image)
 
 
 def _ensure_image(image: str) -> None:
@@ -1384,24 +1389,8 @@ def _fix_strix_runs_permissions(run_dir: Path) -> None:
         subprocess.run(["chmod", "-R", "a+rX", str(run_dir)], check=False)
 
 
-def _count_llm_turns(run_dir: Path) -> int:
-    files = sorted(
-        run_dir.glob("strix_runs/*/audit.jsonl"),
-        key=lambda p: p.stat().st_mtime if p.exists() else 0,
-    )
-    if not files:
-        return 0
-    n = 0
-    for line in files[-1].read_text(encoding="utf-8", errors="replace").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            if json.loads(line).get("kind") == "llm_start":
-                n += 1
-        except (json.JSONDecodeError, AttributeError):
-            continue
-    return n
+# _count_llm_turns moved to wowbagger_evals/common.py (R-04; engage shared it — the
+# shared variant additionally guards against an unreadable file).
 
 
 # ---------------------------------------------------------------------------

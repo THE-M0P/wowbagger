@@ -49,6 +49,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from wowbagger_evals.common import (
+    count_llm_turns as _count_llm_turns,
+    docker_image_exists as _docker_image_exists,
+    now_iso,
+    write_manifest as _write_manifest,
+)
 from wowbagger_evals.config import AUDIT_TURNS as _AUDIT_TURNS_DEFAULT
 from wowbagger_evals.config import CONTEXT_WINDOW as _CONTEXT_WINDOW_DEFAULT
 from wowbagger_evals.config import DISABLE_STREAMING as _DISABLE_STREAMING_DEFAULT
@@ -82,10 +88,8 @@ class EngageError(RuntimeError):
 # ---------------------------------------------------------------------------
 
 
-def now_iso() -> str:
-    return datetime.now(UTC).replace(microsecond=0).isoformat()
-
-
+# NOTE (R-04): bountybench.py has a sibling stage_engagement — the divergence is
+# intentional (bb stages bench-specific files and defaults the pack); do not blind-merge.
 def stage_engagement(
     source_dir: Path,
     staged: Path,
@@ -131,29 +135,7 @@ def stage_engagement(
             f.chmod(f.stat().st_mode | 0o666)
 
 
-def _count_llm_turns(run_dir: Path) -> int:
-    """Count llm_start events in the most recent audit.jsonl under run_dir/strix_runs/."""
-    jsonl_files = sorted(
-        run_dir.glob("strix_runs/*/audit.jsonl"),
-        key=lambda p: p.stat().st_mtime if p.exists() else 0,
-    )
-    if not jsonl_files:
-        return 0
-    turn_count = 0
-    try:
-        with open(jsonl_files[-1], encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    if json.loads(line).get("kind") == "llm_start":
-                        turn_count += 1
-                except (json.JSONDecodeError, AttributeError):
-                    continue
-    except OSError:
-        pass
-    return turn_count
+# _count_llm_turns moved to wowbagger_evals/common.py (R-04; dvwa shared it).
 
 
 def _patch_turn_count(additions_path: Path, run_dir: Path) -> None:
@@ -178,13 +160,11 @@ def _patch_turn_count(additions_path: Path, run_dir: Path) -> None:
         additions_path.write_text(patched, encoding="utf-8")
 
 
-def _write_manifest(path: Path, plan: dict[str, Any]) -> None:
-    """Write a run manifest, keeping it private — strix_env carries the LLM API key."""
-    path.write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    with contextlib.suppress(OSError):
-        path.chmod(0o600)
+# _write_manifest moved to wowbagger_evals/common.py (R-04; bountybench shared it).
 
 
+# NOTE (R-04): bountybench.py has a simpler sibling (no 3-way master-report merge —
+# bench runs never have parallel chains); the divergence is intentional.
 def collect_engagement_artifacts(plan: dict[str, Any]) -> None:
     engagement_dir = Path(str(plan["engagement_dir"]))
     staged = Path(str(plan["staged_engagement_dir"]))
@@ -238,6 +218,8 @@ def collect_engagement_artifacts(plan: dict[str, Any]) -> None:
             shutil.copy2(app_model, engagement_dir / "app-model.md")
 
 
+# NOTE (R-04): bountybench.py has a sibling (raises BountyBenchError, different header);
+# the divergence is intentional — different error types and report titles.
 def write_audit_profile(output_path: Path, sources: list[Path]) -> None:
     if not sources:
         raise EngageError("audit profile requested but no source files were configured")
@@ -2542,16 +2524,7 @@ _VARIANT_IMAGES: dict[str, str] = {
 _ALL_VARIANTS = ("re", "cloud", "browser", "protocol", "static")
 
 
-def _docker_image_exists(image: str) -> bool:
-    try:
-        out = subprocess.run(
-            ["docker", "image", "inspect", image],
-            capture_output=True,
-            check=False,
-        )
-    except OSError:
-        return False
-    return out.returncode == 0
+# _docker_image_exists moved to wowbagger_evals/common.py (R-04; dvwa shared it).
 
 
 def _variant_image_ref(base_image: str, variant: str) -> str:
@@ -2612,6 +2585,8 @@ def _resolve_specialist_image(
     return image
 
 
+# NOTE (R-04): watch.py has a lenient sibling (returns {} instead of raising on corrupt
+# state — the TUI must not crash); the divergence is intentional.
 def _load_chain_state(engagement_dir: Path) -> dict[str, Any]:
     path = engagement_dir / "chain-state.json"
     if path.is_file():

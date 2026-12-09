@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -8,13 +7,13 @@ import os
 import shutil
 import subprocess
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.error import URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
+from wowbagger_evals.common import now_iso, write_manifest as _write_manifest
 from wowbagger_evals.config import (
     EVALS_REPO_DIR as _EVALS_REPO_DIR,
     NUCLEI_TEMPLATES_DIR as _NUCLEI_TEMPLATES_DIR,
@@ -335,11 +334,7 @@ def build_plan(
     return manifest
 
 
-def _write_manifest(path: Path, plan: dict[str, Any]) -> None:
-    """Write a run manifest, keeping it private — strix_env carries the LLM API key."""
-    path.write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    with contextlib.suppress(OSError):
-        path.chmod(0o600)
+# _write_manifest moved to wowbagger_evals/common.py (R-04; engage shared it — identical).
 
 
 def write_plan(plan: dict[str, Any]) -> None:
@@ -997,6 +992,8 @@ def collect_exploit_artifact(plan: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+# NOTE (R-04): engage.py has a sibling stage_engagement — the divergence is intentional
+# (this one stages bench-specific files and defaults the specialist pack).
 def stage_engagement(
     source_dir: Path,
     staged: Path,
@@ -1040,6 +1037,9 @@ def stage_engagement(
             f.chmod(f.stat().st_mode | 0o666)
 
 
+# NOTE (R-04): engage.py has a sibling _patch_turn_count that calls the shared
+# count_llm_turns; this copy counts inline. The divergence is pre-existing — do not
+# blind-merge without checking the placeholder-format differences.
 def _patch_turn_count(additions_path: Path, run_dir: Path) -> None:
     """Replace the 'Explorer turns used' placeholder with the real LLM turn count.
 
@@ -1083,6 +1083,8 @@ def _patch_turn_count(additions_path: Path, run_dir: Path) -> None:
         additions_path.write_text(patched, encoding="utf-8")
 
 
+# NOTE (R-04): engage.py has a sibling with 3-way master-report merge for parallel
+# chains; this simpler copy is intentional for bench runs.
 def collect_engagement_artifacts(plan: dict[str, Any]) -> None:
     engagement_dir = Path(str(plan["engagement_dir"]))
     staged = Path(str(plan["staged_engagement_dir"]))
@@ -1105,6 +1107,8 @@ def collect_engagement_artifacts(plan: dict[str, Any]) -> None:
             shutil.copy2(app_model, engagement_dir / "app-model.md")
 
 
+# NOTE (R-04): engage.py has a sibling (EngageError + "DeepThought" header); the
+# divergence is intentional — different error types and report titles.
 def write_audit_profile(output_path: Path, sources: list[Path]) -> None:
     if not sources:
         raise BountyBenchError(
@@ -1182,8 +1186,7 @@ def git_commit(path: Path) -> str | None:
     return result.stdout.strip()
 
 
-def now_iso() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+# now_iso moved to wowbagger_evals/common.py (R-04; imported above, re-exported for tests).
 
 
 def _read_json(path: Path) -> dict[str, Any]:

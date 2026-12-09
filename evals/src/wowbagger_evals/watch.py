@@ -124,6 +124,8 @@ def _count_findings(sarif_paths: list[Path]) -> dict[str, int]:
     return {"confirmed": confirmed, "anomaly": anomaly, "lead": lead}
 
 
+# NOTE (R-04): engage.py has a strict sibling (raises EngageError on corrupt state).
+# This copy is intentionally lenient — the TUI must not crash on a half-written file.
 def _load_chain_state(engagement_dir: Path) -> dict[str, Any]:
     p = engagement_dir / "chain-state.json"
     if p.is_file():
