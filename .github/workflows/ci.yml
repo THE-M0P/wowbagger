@@ -73,10 +73,17 @@ jobs:
           uv run pytest -q
 
   # ==================================================================
-  # Images — base first, then the five thin variants in parallel
-  # (each pulls the base from GHCR, so build-base must push it first).
+  # Images — base first, then the five thin variants (each pulls the
+  # base from GHCR, so build-base must push it first).
+  #
+  # docker-image.yml owns container-change builds (paths: containers/**);
+  # these jobs are a manual canary (workflow_dispatch) and tag builds only.
+  # Running them on every push re-published base+legacy+5 variants even for
+  # Python-only commits — the base Dockerfile COPYs nothing outside
+  # containers/, so those rebuilds could not change image content.
   # ==================================================================
   build-base:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -183,6 +190,7 @@ jobs:
             --timeout 10m --no-progress --skip-version-check "$IMG"
 
   build-variant:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     needs: build-base
     runs-on: ubuntu-latest
     strategy:
