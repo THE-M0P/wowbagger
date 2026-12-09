@@ -239,7 +239,7 @@ curl -X POST http://TARGET/api/integrations/webhook \
 |------|---------|----------------|
 | `interactsh-client` | Independent OOB callback for SSRF and blind command injection | `-server oast.pro > /tmp/audit-oast.log 2>&1 &` |
 | `curl` | Replay exact payloads, check response headers/body | `curl -sv` for redirect following |
-| `sed` / `grep` | Verify source claim at file:line before live replay | `sed -n 'LINE-20,LINE+20p' /workspace/file.ts` |
+| `sed` / `grep` | Verify source claim at file:line before live replay | `sed -n 'LINE-20,LINE+20p' /workspace/codebase/file.ts` |
 
 ---
 

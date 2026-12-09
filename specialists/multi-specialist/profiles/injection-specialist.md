@@ -149,7 +149,7 @@ grep -rn "\.webhookUrl\s*=\|\.endpoint\s*=\|\.callbackUrl\s*=\|\.targetUrl\s*=" 
   /workspace --include="*.ts" | grep -v "node_modules\|test\|spec" | head -20
 
 # Find the route handler that writes the field
-grep -rn "body\.\|req\.\|params\." /workspace/src/api/<relevant-file>.ts \
+grep -rn "body\.\|req\.\|params\." /workspace/codebase/api/<relevant-file>.ts \
   | grep -i "url\|webhook\|endpoint\|callback" | head -20
 ```
 
@@ -179,7 +179,7 @@ grep -rn "cmd\s*=\|command\s*=\|args\s*=" \
 
 # Find where that variable's value ultimately comes from (req/body/params)
 grep -rn "req\.body\.\|req\.query\.\|req\.params\.\|body\.\|params\." \
-  /workspace/src --include="*.ts" | grep -i "cmd\|command\|exec\|script\|args\|path\|file" \
+  /workspace/codebase --include="*.ts" | grep -i "cmd\|command\|exec\|script\|args\|path\|file" \
   | grep -v "node_modules\|test\|spec" | head -20
 ```
 
@@ -195,12 +195,12 @@ sed -n '$((LINE-15)),$((LINE+15))p' /workspace/<file>
 
 # Find all assignments to that path variable
 grep -rn "filePath\s*=\|fileName\s*=\|targetPath\s*=\|file\s*=\|p\s*=\|filepath\s*=" \
-  /workspace/src --include="*.ts" | grep -v "node_modules\|test\|spec\|\.d\.ts" | head -20
+  /workspace/codebase --include="*.ts" | grep -v "node_modules\|test\|spec\|\.d\.ts" | head -20
 
 # Is it guarded? Look for the actual guard pattern:
 # SAFE:   resolved = path.resolve(base, input); if (!resolved.startsWith(base)) throw
 # UNSAFE: path.join(base, input) — join does NOT prevent traversal
-grep -rn "path\.resolve\|startsWith\|normalize\|realpath" /workspace/src \
+grep -rn "path\.resolve\|startsWith\|normalize\|realpath" /workspace/codebase \
   --include="*.ts" | grep -v "node_modules\|test\|spec" | head -15
 ```
 
@@ -223,7 +223,7 @@ grep -rn "renderString\|compileString\|new Template(\|Template(" \
 
 # Find where the template string variable comes from
 grep -rn "template\s*=\|subject\s*=\|body\s*=\|content\s*=" \
-  /workspace/src --include="*.ts" | grep -v "node_modules\|test\|spec" | head -20
+  /workspace/codebase --include="*.ts" | grep -v "node_modules\|test\|spec" | head -20
 
 # For variable-injection cases (not template string): check autoescape
 grep -rn "autoescape\|escape.*false\|safe\|noescape\|markSafe\|\|safe" \
