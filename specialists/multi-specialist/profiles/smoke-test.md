@@ -131,9 +131,10 @@ TOOLS=(
   testssl padbuster caido-cli
 )
 case "$VARIANT" in
-  re)       TOOLS+=(r2 checksec binwalk afl-fuzz gdb ltrace strace ghidra-headless hashcat codeql \
+  re)       TOOLS+=(r2 checksec binwalk afl-fuzz gdb gdb-multiarch ltrace strace ghidra-headless hashcat codeql \
                     jadx apktool sasquatch jefferson vmlinux-to-elf kallsyms-finder \
-                    ubireader_extract_files mkfs.ubifs mkimage) ;;
+                    ubireader_extract_files mkfs.ubifs mkimage \
+                    qemu-aarch64 qemu-arm ROPgadget) ;;
   browser)  TOOLS+=(chromium agent-browser) ;;
   cloud)    TOOLS+=(aws kubectl pacu scoutsuite) ;;
   protocol) TOOLS+=(grpcurl websocat redis-cli ldapsearch swaks mosquitto_pub) ;;
@@ -534,6 +535,19 @@ afl-fuzz --version 2>&1 | head -2 && ok "afl-fuzz"
 
 # hashcat — version
 hashcat --version 2>/dev/null | head -1 && ok "hashcat"
+
+# qemu-user runtime emulation (re variant only) — the cross sysroots let
+# dynamically linked arm/arm64 firmware binaries run: the runtime foundation
+# for binary-re's exploit ladder and audit-binary's reproduction steps.
+# Proof: glibc's libc.so.6 prints its version when executed directly.
+if [[ "$VARIANT" == "re" ]]; then
+  qemu-aarch64 -L /usr/aarch64-linux-gnu /usr/aarch64-linux-gnu/lib/libc.so.6 2>/dev/null | grep -q "GNU C Library" \
+    && ok "qemu-aarch64 dynamic exec (arm64 sysroot)" \
+    || fail "qemu-aarch64 dynamic exec" "libc.so.6 did not run (sysroot missing?)"
+  qemu-arm -L /usr/arm-linux-gnueabihf /usr/arm-linux-gnueabihf/lib/libc.so.6 2>/dev/null | grep -q "GNU C Library" \
+    && ok "qemu-arm dynamic exec (armhf sysroot)" \
+    || fail "qemu-arm dynamic exec" "libc.so.6 did not run (sysroot missing?)"
+fi
 
 # --- firmware / APK extraction kit (re variant only; non-re images SKIP
 # these via the Phase 1 variant list) ---

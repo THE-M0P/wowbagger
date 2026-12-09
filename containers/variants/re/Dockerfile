@@ -5,7 +5,9 @@
 # qemu-user-static, AFL++, binwalk, and the Python 3.13 pwntools+angr venv
 # (those two have no Python 3.14 wheels). Plus the firmware/APK extraction
 # kit: apktool + jadx (APK), sasquatch + mtd-utils/u-boot tools + the
-# firmware filesystem helpers (jefferson, ubi-reader, vmlinux-to-elf).
+# firmware filesystem helpers (jefferson, ubi-reader, vmlinux-to-elf). Plus
+# runtime emulation: cross-libc sysroots (arm64/armhf) so qemu-user-static
+# runs DYNAMICALLY linked firmware binaries, and gdb-multiarch to debug them.
 #
 # Layer order matters (docker builds are sequential): expensive + immutable
 # layers sit at the bottom, volatile ones on top. New tooling is appended as
@@ -135,6 +137,22 @@ RUN set -eux; \
     chmod 755 /usr/local/bin/sasquatch; \
     sasquatch --help > /dev/null 2>&1 || sasquatch 2>&1 | head -3; \
     rm -rf /tmp/sqb /var/lib/apt/lists/*
+
+# Runtime emulation completion: multiarch sysroots so qemu-user-static can
+# run DYNAMICALLY linked arm/arm64 binaries — the foundation for binary-re's
+# exploit ladder (pwntools/angr/ROPgadget driving a real runtime), and for
+# audit-binary reproducing exploits instead of just crashes. gdb-multiarch
+# debugs qemu-user processes (qemu -g <port> + target remote). ROPgadget is
+# symlinked from the exploitation venv (the base only puts /app/.venv on
+# PATH). Verified in-image: qemu-aarch64 -L /usr/aarch64-linux-gnu
+# /usr/aarch64-linux-gnu/lib/libc.so.6 prints its version.
+# MIPS cross-libc is NOT in the Kali archive — MIPS artifacts need a
+# sysroot fetched separately (noted in the binary-re profile).
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        libc6-arm64-cross libc6-armhf-cross gdb-multiarch && \
+    rm -rf /var/lib/apt/lists/* && \
+    ln -sf /app/.venv313/bin/ROPgadget /usr/local/bin/ROPgadget
 
 # Variant marker — the smoke test reads this to scope its required tool list.
 # Kept last so it is the only layer rebuilt by any of the layers above.

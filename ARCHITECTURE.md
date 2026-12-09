@@ -634,8 +634,9 @@ sprawl ever becomes a problem:
 wowbagger-base        Kali + apt core + CA + entrypoint + *-parse + Caido
                       + web-generalist tools (nmap, sqlmap, nuclei, ffuf, httpx,
                       katana, subfinder, naabu, nikto, feroxbuster, …)
-├── wowbagger-re      ghidra, codeql, radare2, gdb/strace/ltrace, qemu-user-static,
-│                     afl++, binwalk, pwntools+angr venv
+├── wowbagger-re      ghidra, codeql, radare2, gdb/gdb-multiarch, strace/ltrace,
+│                     qemu-user-static + arm64/armhf cross sysroots, afl++,
+│                     binwalk, pwntools+angr+ROPgadget venv
 ├── wowbagger-cloud   awscli, kubectl, pacu, scoutsuite, cloud_enum
 ├── wowbagger-browser chromium + agent-browser
 ├── wowbagger-protocol grpcurl, websocat, mosquitto, redis-tools, swaks, ldap-utils
