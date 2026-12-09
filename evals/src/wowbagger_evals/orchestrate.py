@@ -59,6 +59,7 @@ def _save_run_chain_state(
     dry_streak: int,
     last_run_label: str | None,
     last_phase: str | None,
+    timings: list[dict[str, Any]] | None = None,
 ) -> None:
     with _CHAIN_STATE_LOCK:
         entry = _chain_state_entry(state, chain_key)
@@ -66,6 +67,8 @@ def _save_run_chain_state(
         entry["dry_streak"] = dry_streak
         entry["last_run_label"] = last_run_label
         entry["last_phase"] = last_phase
+        if timings is not None:
+            entry["phase_timings"] = timings
         _save_chain_state(engagement_dir, state)
 
 

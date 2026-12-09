@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import json
 import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -89,3 +90,42 @@ def count_llm_turns(run_dir: Path) -> int:
     except OSError:
         pass
     return turn_count
+
+
+class PhaseTimer:
+    """Accumulate per-phase wall-clock seconds (and optional turn counts).
+
+    The engage chain records each explore/audit phase under a stable name so a
+    run leaves a machine-readable timing breakdown behind instead of only
+    ``started_at`` stamps. Pure aggregation — no decisions, no I/O.
+    """
+
+    def __init__(self) -> None:
+        self._start = time.monotonic()
+        self.entries: list[dict[str, Any]] = []
+
+    def elapsed(self) -> float:
+        """Seconds since construction."""
+        return time.monotonic() - self._start
+
+    @contextlib.contextmanager
+    def phase(self, name: str):
+        """Context manager recording elapsed time under ``name`` (also on error)."""
+        t0 = time.monotonic()
+        try:
+            yield
+        finally:
+            self.record(name, time.monotonic() - t0)
+
+    def record(self, name: str, seconds: float, turns: int | None = None) -> None:
+        entry: dict[str, Any] = {"phase": name, "seconds": round(seconds, 1)}
+        if turns is not None:
+            entry["turns"] = turns
+        self.entries.append(entry)
+
+    def summary_line(self) -> str:
+        parts = [f"total={self.elapsed():.1f}s"]
+        for e in self.entries:
+            suffix = f"/{e['turns']}t" if "turns" in e else ""
+            parts.append(f"{e['phase']}={e['seconds']:.1f}s{suffix}")
+        return "timing: " + "  ".join(parts)

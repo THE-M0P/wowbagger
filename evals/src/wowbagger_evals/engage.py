@@ -39,6 +39,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -49,6 +50,7 @@ from wowbagger_evals.cli_args import build_parser
 
 from wowbagger_evals.common import EngageError
 from wowbagger_evals.common import (
+    PhaseTimer,
     count_llm_turns as _count_llm_turns,
     docker_image_exists as _docker_image_exists,
     notify as _notify,
@@ -531,7 +533,35 @@ def _run_phase(
     return True
 
 
+def _timed_phase(
+    timer: PhaseTimer,
+    run_one: Callable[..., dict[str, Any]],
+    run_dir: Path,
+    *,
+    name: str,
+    label: str,
+    phase: str,
+    max_turns: int,
+    notify: bool,
+) -> bool:
+    """``_run_phase`` plus a wall-clock/turn-count timing entry.
+
+    Records even on failure so an aborted chain still leaves its timing line
+    in the log; accumulated entries persist via ``_save_run_chain_state``.
+    """
+    t0 = time.monotonic()
+    ok = _run_phase(
+        run_one, run_dir, label=label, phase=phase, max_turns=max_turns, notify=notify
+    )
+    timer.record(name, time.monotonic() - t0, turns=_count_llm_turns(run_dir))
+    entry = timer.entries[-1]
+    turns_suffix = f" turns={entry['turns']}" if "turns" in entry else ""
+    _log(f"timing: {name} {entry['seconds']:.1f}s{turns_suffix}")
+    return ok
+
+
 def run_chain(args: argparse.Namespace) -> int:
+    timer = PhaseTimer()
     mode = _derive_mode(args)
     engagement_dir = args.engagement.expanduser().resolve()
     if args.strix is None:
@@ -668,6 +698,10 @@ def run_chain(args: argparse.Namespace) -> int:
     # leaves it unset, so only rounds ≥ 2 skip the model preflight.
     skip_preflight_from_start = bool(getattr(args, "skip_model_preflight", False))
 
+    # Everything before the round loop (validation, mode setup, sandbox reap,
+    # chain-state load) counts as one "init" phase in the timing report.
+    timer.record("init", timer.elapsed())
+
     prewarm_thread: threading.Thread | None = None
     for round_num in range(completed_rounds + 1, max_rounds + 1):
         # The model route was already proven by an earlier run of this chain —
@@ -701,9 +735,11 @@ def run_chain(args: argparse.Namespace) -> int:
                 f"=== Round {round_num}/{max_rounds} ({run_label}) — resuming audit ==="
             )
             _log(f"audit:   {run_label}-audit ({audit_turns} turns max)")
-            if not _run_phase(
+            if not _timed_phase(
+                timer,
                 run_one,
                 audit_dir,
+                name=f"r{round_num}-resume-audit",
                 label=run_label,
                 phase="audit",
                 max_turns=audit_turns,
@@ -720,6 +756,7 @@ def run_chain(args: argparse.Namespace) -> int:
                 dry_streak=dry_run_streak,
                 last_run_label=run_label,
                 last_phase="audit",
+                timings=timer.entries,
             )
             continue
 
@@ -734,9 +771,11 @@ def run_chain(args: argparse.Namespace) -> int:
         # ── Explore ──────────────────────────────────────────────────────────
         explore_dir = engagement_dir / f"{run_label}-explore"
         _log(f"explore: {run_label}-explore ({explore_turns} turns max)")
-        if not _run_phase(
+        if not _timed_phase(
+            timer,
             run_one,
             explore_dir,
+            name=f"r{round_num}-explore",
             label=run_label,
             phase="explore",
             max_turns=explore_turns,
@@ -776,6 +815,7 @@ def run_chain(args: argparse.Namespace) -> int:
                     dry_streak=dry_run_streak,
                     last_run_label=run_label,
                     last_phase="explore-dry",
+                    timings=timer.entries,
                 )
                 if round_num < max_rounds:
                     prewarm_thread = _start_prewarm(
@@ -804,9 +844,11 @@ def run_chain(args: argparse.Namespace) -> int:
                 common_kwargs=common_kwargs,
                 specialist_pack=specialist_pack,
             )
-        if not _run_phase(
+        if not _timed_phase(
+            timer,
             run_one,
             audit_dir,
+            name=f"r{round_num}-audit",
             label=run_label,
             phase="audit",
             max_turns=audit_turns,
@@ -824,6 +866,7 @@ def run_chain(args: argparse.Namespace) -> int:
             dry_streak=dry_run_streak,
             last_run_label=run_label,
             last_phase="audit",
+            timings=timer.entries,
         )
 
         if saturating:
@@ -833,6 +876,7 @@ def run_chain(args: argparse.Namespace) -> int:
             )
             _log(msg)
             _notify("Engage — chain saturated", msg, notify)
+            _log(timer.summary_line())
             if prewarm_thread is not None:
                 _join_prewarm(prewarm_thread)
             _teardown_sandbox(session_key, engagement_dir)
@@ -846,6 +890,7 @@ def run_chain(args: argparse.Namespace) -> int:
     )
     _log(msg)
     _notify("Engage — chain complete", msg, notify)
+    _log(timer.summary_line())
     _teardown_sandbox(session_key, engagement_dir)
     return 0
 
