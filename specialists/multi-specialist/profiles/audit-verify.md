@@ -91,6 +91,13 @@ Write the updated master-report.md to `/workspace/engagement/master-report.md`. 
 Rules:
 - Only change items you processed. Leave all other content exactly as-is.
 - Never leave `[pending-audit]` in place after this pass.
+- On the chain's first write, resolve the title and header: replace `<chain-name>` with
+  the engagement directory name, fill in every `<...>` header placeholder, and delete
+  lines that do not apply (e.g. `Program` / `H1 Program` on non-bounty chains) — a
+  finished report contains no placeholders.
+- Keep the `## Session History` numeric columns (Exp turns, Aud turns, New confirmed,
+  New anomalies) as plain numbers — `—` when unknown; qualifiers and the verdict go in
+  Notes, never inside a numeric column.
 - When a confirmed anomaly merges into a verified finding, remove it from Anomalies.
 - Do not add findings you discovered yourself. Verifier only.
 - **Populate `## Leads`** from the explorer's `## Notes for Next Session`: extract specific actionable hypotheses not already captured as open anomalies. Format: `- [lead] <route or surface> — <hypothesis> (<what would confirm or rule it out>)`. Remove leads investigated this pass.

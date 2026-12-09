@@ -158,7 +158,25 @@ precisely these items without re-inventorying.>
 
 For CONFIRMED, write the confirmed counts and tree location so later rounds and
 specialists know not to redo the work. Keep the block under ~1200 characters plus the
-gap list. Then call `finish_scan`.
+gap list.
+
+On the chain's first write, also resolve the report's title and header: replace
+`<chain-name>` with the engagement directory name, fill in the `Mode` / `Target` /
+`Artifact` lines, and delete header lines that do not apply (Program / H1 Program on
+non-bounty chains) — a finished report contains no placeholders.
+
+Append your round's row to `## Session History` with numeric columns kept numeric:
+`| <run#> | <date> | <exp turns> | <aud turns> | <new confirmed> | <new anomalies> | <notes> |`
+— plain numbers, `—` when unknown; the verdict and any qualifiers go in Notes, never
+inside a numeric column.
+
+Disposition every `[pending-audit]` item the producer filed: promote it (with a
+"static-only — runtime confirmation not possible in this chain" note where that
+applies), rule it out, or list it in the gap list with the reason it is held. A
+verified finding must not sit in limbo — verified-but-undispositioned is a failed
+audit pass.
+
+Then call `finish_scan`.
 
 ## Tool Discipline
 

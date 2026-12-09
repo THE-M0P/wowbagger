@@ -102,6 +102,11 @@ The manifest is your single source of truth for completion. Schema:
 - `unresolved` — genuinely unrecoverable (corrupt, encrypted, no known recovery path);
   `notes` states the reason.
 
+**`output` paths must exist.** For `partial` items, `output` points at a file that
+exists right now — a strings dump (`_work/strings/<lib>.txt`), a smali tree, a partial
+`.c`. Never record a path you plan to generate later; if no file exists, leave
+`output` empty and say where the weak evidence lives in `notes`.
+
 **Verify before marking `done`** — this is exactly what the auditor re-runs: tool exit
 code 0; output exists and is non-empty; `head -40 <output>` shows real code, not an error
 message; for ELF items the tool actually accepted the item's `arch`. A host `objdump` that
