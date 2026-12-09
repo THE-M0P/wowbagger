@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from wowbagger_evals import engage, watch
+from wowbagger_evals import engage, orchestrate, watch
 from wowbagger_evals.bountybench import BountyTask, build_plan
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -664,7 +664,7 @@ def test_parallel_batch_runs_concurrently(env, capsys, monkeypatch):
 
     monkeypatch.setattr(engage, "run_chain", spy_run_chain)
     monkeypatch.setattr(
-        engage,
+        orchestrate,
         "_coordinator_batch_call",
         lambda *a, limit, **k: ["alpha", "beta"] if limit > 1 else ["done"],
     )
@@ -728,7 +728,7 @@ def test_coordinator_batch_prompt_and_parsing(monkeypatch, tmp_path):
         captured["prompt"] = prompt
         return "\u003cthink\nreasoning\n\u003c/think>authz\ninjection\nzzz\n"
 
-    monkeypatch.setattr(engage, "_coordinator_llm_raw", fake_llm)
+    monkeypatch.setattr(orchestrate, "_coordinator_llm_raw", fake_llm)
     ns = argparse.Namespace(
         llm="test-model", llm_api_base=None, llm_api_key=None, coordinator_llm=None
     )
@@ -744,13 +744,15 @@ def test_coordinator_batch_prompt_and_parsing(monkeypatch, tmp_path):
     assert batch == ["authz", "injection"]
 
     # 'done' alone collapses to done.
-    monkeypatch.setattr(engage, "_coordinator_llm_raw", lambda p, a: "done")
+    monkeypatch.setattr(orchestrate, "_coordinator_llm_raw", lambda p, a: "done")
     assert engage._coordinator_batch_call(
         "r", {"a": {}}, ["a"], [], ns, limit=2, engagement_dir=tmp_path
     ) == ["done"]
 
     # Garbage collapses to done rather than crashing.
-    monkeypatch.setattr(engage, "_coordinator_llm_raw", lambda p, a: "not-a-specialist")
+    monkeypatch.setattr(
+        orchestrate, "_coordinator_llm_raw", lambda p, a: "not-a-specialist"
+    )
     assert engage._coordinator_batch_call(
         "r", {"a": {}}, ["a"], [], ns, limit=2, engagement_dir=tmp_path
     ) == ["done"]

@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from wowbagger_evals import engage
+from wowbagger_evals import orchestrate
 from wowbagger_evals import sandbox
 from wowbagger_evals.engage import EngageError
 
@@ -801,7 +802,7 @@ def test_llm_post_json(monkeypatch: pytest.MonkeyPatch) -> None:
         seen["body"] = req.data
         return FakeLLMResp(json.dumps({"ok": True}).encode())
 
-    monkeypatch.setattr(engage.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(orchestrate.urllib.request, "urlopen", fake_urlopen)
     data = engage._llm_post_json(
         "https://api.example.com/v1", b'{"x": 1}', {"Content-Type": "application/json"}
     )
@@ -814,7 +815,7 @@ def test_llm_post_json(monkeypatch: pytest.MonkeyPatch) -> None:
     def bad_json_urlopen(req: Any, timeout: int = 600) -> FakeLLMResp:
         return FakeLLMResp(b"not json")
 
-    monkeypatch.setattr(engage.urllib.request, "urlopen", bad_json_urlopen)
+    monkeypatch.setattr(orchestrate.urllib.request, "urlopen", bad_json_urlopen)
     with pytest.raises(EngageError, match="invalid JSON"):
         engage._llm_post_json("https://api.example.com/v1", b"", {})
 
@@ -830,7 +831,7 @@ def test_llm_anthropic_and_openai_compat(monkeypatch: pytest.MonkeyPatch) -> Non
             return {"content": [{"text": "authz"}]}
         return {"choices": [{"message": {"content": "done"}}]}
 
-    monkeypatch.setattr(engage, "_llm_post_json", fake_post)
+    monkeypatch.setattr(orchestrate, "_llm_post_json", fake_post)
     assert engage._llm_anthropic("claude-x", "prompt", "key-123") == "authz"
     assert captured["headers"]["x-api-key"] == "key-123"
     assert captured["body"]["model"] == "claude-x"
@@ -857,7 +858,9 @@ def test_coordinator_llm_raw_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
     # api_base routes through the OpenAI-compatible path.
-    monkeypatch.setattr(engage, "_llm_openai_compat", lambda m, p, b, k: "via-base")
+    monkeypatch.setattr(
+        orchestrate, "_llm_openai_compat", lambda m, p, b, k: "via-base"
+    )
     assert engage._coordinator_llm_raw("p", ns) == "via-base"
 
     # Claude without any key (and no API base anywhere).
@@ -878,7 +881,7 @@ def test_coordinator_llm_raw_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
         engage._coordinator_llm_raw("p", ns_other)
 
     # coordinator_llm overrides llm.
-    monkeypatch.setattr(engage, "_llm_anthropic", lambda m, p, k: f"model={m}")
+    monkeypatch.setattr(orchestrate, "_llm_anthropic", lambda m, p, k: f"model={m}")
     ns_override = argparse.Namespace(
         llm="claude-x",
         llm_api_base=None,
@@ -911,7 +914,7 @@ def test_coordinator_call_parsing(
     manifest = {"authz": {}, "injection": {}}
     engagement_dir = tmp_path
 
-    monkeypatch.setattr(engage, "_coordinator_llm_raw", lambda p, a: "authz")
+    monkeypatch.setattr(orchestrate, "_coordinator_llm_raw", lambda p, a: "authz")
     assert (
         engage._coordinator_call("r", manifest, available, [], ns, engagement_dir)
         == "authz"
@@ -920,7 +923,7 @@ def test_coordinator_call_parsing(
     # Reasoning-model think blocks are stripped before parsing — both the
     # curly-quote flavor (Qwen3) and the angle-bracket flavor.
     monkeypatch.setattr(
-        engage,
+        orchestrate,
         "_coordinator_llm_raw",
         lambda p,
         a: "\u201cthink\u201d\nlong reasoning\n\u201c/think\u201d\ninjection\n",
@@ -930,7 +933,7 @@ def test_coordinator_call_parsing(
         == "injection"
     )
     monkeypatch.setattr(
-        engage,
+        orchestrate,
         "_coordinator_llm_raw",
         lambda p, a: "\u003cthink\nreasoning\n\u003c/think>authz\n",
     )
@@ -940,14 +943,14 @@ def test_coordinator_call_parsing(
     )
 
     # Unknown key collapses to done.
-    monkeypatch.setattr(engage, "_coordinator_llm_raw", lambda p, a: "zzz")
+    monkeypatch.setattr(orchestrate, "_coordinator_llm_raw", lambda p, a: "zzz")
     assert (
         engage._coordinator_call("r", manifest, available, [], ns, engagement_dir)
         == "done"
     )
 
     # Empty response → done.
-    monkeypatch.setattr(engage, "_coordinator_llm_raw", lambda p, a: "   ")
+    monkeypatch.setattr(orchestrate, "_coordinator_llm_raw", lambda p, a: "   ")
     assert (
         engage._coordinator_call("r", manifest, available, [], ns, engagement_dir)
         == "done"
@@ -957,7 +960,7 @@ def test_coordinator_call_parsing(
     def transient(p: str, a: Any) -> str:
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(engage, "_coordinator_llm_raw", transient)
+    monkeypatch.setattr(orchestrate, "_coordinator_llm_raw", transient)
     assert (
         engage._coordinator_call("r", manifest, available, [], ns, engagement_dir)
         == "done"
@@ -966,7 +969,7 @@ def test_coordinator_call_parsing(
     def config_error(p: str, a: Any) -> str:
         raise EngageError("no model")
 
-    monkeypatch.setattr(engage, "_coordinator_llm_raw", config_error)
+    monkeypatch.setattr(orchestrate, "_coordinator_llm_raw", config_error)
     with pytest.raises(EngageError):
         engage._coordinator_call("r", manifest, available, [], ns, engagement_dir)
 

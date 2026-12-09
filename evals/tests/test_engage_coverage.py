@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from wowbagger_evals import engage
+from wowbagger_evals import orchestrate
 from wowbagger_evals import sandbox
 from wowbagger_evals import staging
 
@@ -919,11 +920,11 @@ def test_orchestrate_validation_failures(
     assert "strix not found" in capsys.readouterr().err
 
     # No pack configured (default pack monkeypatched to None)
-    monkeypatch.setattr(engage, "_DEFAULT_SPECIALIST_PACK", None)
+    monkeypatch.setattr(orchestrate, "_DEFAULT_SPECIALIST_PACK", None)
     ns = _orch_ns(env, specialist_pack=None)
     assert engage.run_orchestrate(ns) == 2
     assert "specialist_pack not configured" in capsys.readouterr().err
-    monkeypatch.setattr(engage, "_DEFAULT_SPECIALIST_PACK", env["pack"])
+    monkeypatch.setattr(orchestrate, "_DEFAULT_SPECIALIST_PACK", env["pack"])
 
     # Missing specialists.json (separate tmp so _chain_env's mkdirs don't collide;
     # _chain_env itself never creates specialists.json)
@@ -977,7 +978,7 @@ def test_orchestrate_coordinator_error_aborts(
 ) -> None:
     env = _orch_env(tmp_path, monkeypatch)
     monkeypatch.setattr(
-        engage,
+        orchestrate,
         "_coordinator_call",
         lambda *a, **k: (_ for _ in ()).throw(engage.EngageError("llm down")),
     )
@@ -996,7 +997,7 @@ def test_orchestrate_coordinator_offers_nothing_stops(
     def fake_coordinator(*a, **k):
         return "beta"
 
-    monkeypatch.setattr(engage, "_coordinator_call", fake_coordinator)
+    monkeypatch.setattr(orchestrate, "_coordinator_call", fake_coordinator)
     # Pre-exhaust beta so the only offer gets filtered out
     (env["engagement"] / "chain-state.json").write_text(
         json.dumps(
@@ -1021,7 +1022,7 @@ def test_orchestrate_worker_failure_aborts(
         raise RuntimeError("chain crashed")
 
     monkeypatch.setattr(engage, "run_chain", fake_run_chain)
-    monkeypatch.setattr(engage, "_coordinator_call", lambda *a, **k: "alpha")
+    monkeypatch.setattr(orchestrate, "_coordinator_call", lambda *a, **k: "alpha")
     assert engage.run_orchestrate(_orch_ns(env)) == 1
     out = capsys.readouterr().out
     assert "specialist chain(s) failed" in out
@@ -1038,7 +1039,7 @@ def test_orchestrate_success_exhausts_and_loops(
     env = _orch_env(tmp_path, monkeypatch)
     # Coordinator offers alpha, then done
     answers = iter(["alpha", "done"])
-    monkeypatch.setattr(engage, "_coordinator_call", lambda *a, **k: next(answers))
+    monkeypatch.setattr(orchestrate, "_coordinator_call", lambda *a, **k: next(answers))
     ran = []
     monkeypatch.setattr(
         engage, "run_chain", lambda ns: (ran.append(ns.chain_state_key), 0)[1]
@@ -1071,7 +1072,7 @@ def test_orchestrate_state_normalization(
     monkeypatch.setattr(engage, "run_chain", lambda ns: 0)
     # First offer: alpha (its batch triggers the save); second: done.
     offers = iter(["alpha", "done"])
-    monkeypatch.setattr(engage, "_coordinator_call", lambda *a, **k: next(offers))
+    monkeypatch.setattr(orchestrate, "_coordinator_call", lambda *a, **k: next(offers))
     assert engage.run_orchestrate(_orch_ns(env)) == 0
     state = json.loads((env["engagement"] / "chain-state.json").read_text())
     assert isinstance(state["run_chains"], dict)
@@ -1245,7 +1246,7 @@ def test_coordinator_batch_call_variants(
     args = Namespace(llm="m", coordinator_llm=None)
 
     def call(raw: Any, limit: int) -> list[str]:
-        monkeypatch.setattr(engage, "_coordinator_llm_raw", lambda p, a: raw)
+        monkeypatch.setattr(orchestrate, "_coordinator_llm_raw", lambda p, a: raw)
         return engage._coordinator_batch_call(
             "r",
             manifest,
@@ -1271,7 +1272,7 @@ def test_coordinator_batch_call_variants(
     def boom(p, a):
         raise RuntimeError("llm down")
 
-    monkeypatch.setattr(engage, "_coordinator_llm_raw", boom)
+    monkeypatch.setattr(orchestrate, "_coordinator_llm_raw", boom)
     assert engage._coordinator_batch_call(
         "r", manifest, available, exhausted, args, limit=2, engagement_dir=tmp_path
     ) == ["done"]
@@ -1280,7 +1281,7 @@ def test_coordinator_batch_call_variants(
     def raising(p, a):
         raise engage.EngageError("no llm")
 
-    monkeypatch.setattr(engage, "_coordinator_llm_raw", raising)
+    monkeypatch.setattr(orchestrate, "_coordinator_llm_raw", raising)
     with pytest.raises(engage.EngageError):
         engage._coordinator_batch_call(
             "r", manifest, available, exhausted, args, limit=2, engagement_dir=tmp_path
@@ -1610,7 +1611,7 @@ def test_orchestrate_parallel_batch(
 ) -> None:
     env = _orch_env(tmp_path, monkeypatch)
     monkeypatch.setattr(
-        engage, "_coordinator_batch_call", lambda *a, **k: ["alpha", "beta"]
+        orchestrate, "_coordinator_batch_call", lambda *a, **k: ["alpha", "beta"]
     )
     ran: list[Namespace] = []
 
@@ -1659,7 +1660,7 @@ def test_orchestrate_start_with_valid(
 ) -> None:
     env = _orch_env(tmp_path, monkeypatch)
     monkeypatch.setattr(engage, "run_chain", lambda ns: 0)
-    monkeypatch.setattr(engage, "_coordinator_call", lambda *a, **k: "done")
+    monkeypatch.setattr(orchestrate, "_coordinator_call", lambda *a, **k: "done")
     assert engage.run_orchestrate(_orch_ns(env, start_with="alpha")) == 0
     assert "using --start-with: alpha" in capsys.readouterr().out
     state = json.loads((env["engagement"] / "chain-state.json").read_text())
@@ -1710,9 +1711,9 @@ def test_orchestrate_whitebox_default_pack(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     env = _orch_env(tmp_path, monkeypatch)
-    monkeypatch.setattr(engage, "_DEFAULT_SPECIALIST_PACK", env["pack"])
+    monkeypatch.setattr(orchestrate, "_DEFAULT_SPECIALIST_PACK", env["pack"])
     monkeypatch.setattr(engage, "run_chain", lambda ns: 0)
-    monkeypatch.setattr(engage, "_coordinator_call", lambda *a, **k: "done")
+    monkeypatch.setattr(orchestrate, "_coordinator_call", lambda *a, **k: "done")
     ns = _orch_ns(env, mode="whitebox", specialist_pack=None)
     ns.codebase = env["tmp"] / "codebase"
     ns.codebase.mkdir(parents=True)
