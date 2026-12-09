@@ -50,9 +50,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from wowbagger_evals.common import EngageError
 from wowbagger_evals.common import (
     count_llm_turns as _count_llm_turns,
     docker_image_exists as _docker_image_exists,
+    notify as _notify,
     now_iso,
     write_manifest as _write_manifest,
 )
@@ -80,8 +82,8 @@ from wowbagger_evals.specialist_matching import (
 from wowbagger_evals.watch import run_watch
 
 
-class EngageError(RuntimeError):
-    pass
+# EngageError + _notify live in wowbagger_evals/common.py (R-01); both are
+# re-exported here so existing engage.X call sites and tests keep working.
 
 
 # ---------------------------------------------------------------------------
@@ -248,13 +250,7 @@ def _log(msg: str) -> None:
     print(f"[engage] {msg}", flush=True)
 
 
-def _notify(title: str, body: str, enabled: bool) -> None:
-    if not enabled:
-        return
-    subprocess.run(
-        ["notify-send", "-a", "engage", "-t", "15000", title, body],
-        check=False,
-    )
+# _notify moved to wowbagger_evals/common.py (R-01); imported above as _notify.
 
 
 def _fixup_strix_runs_permissions(strix_runs_dir: Path) -> None:

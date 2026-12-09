@@ -1,10 +1,15 @@
-"""Helpers shared across the wowbagger-evals modules (refactor R-04).
+"""Helpers shared across the wowbagger-evals modules (refactors R-04 / R-01).
 
 Only functions verified identical — or trivially equivalent with one variant
 strictly more defensive — live here; each module imports them under its
 historical name so existing call sites and tests keep working. Functions that
 diverged ON PURPOSE keep per-module copies; each copy carries a
 cross-reference comment pointing at its sibling and the reason for the split.
+
+Also holds ``EngageError`` and ``notify``: the engage pipeline's shared error
+type and desktop-notification helper, moved here in R-01 so the staging /
+sandbox / orchestrate modules can use them without importing engage.py
+(cycle-free: common imports nothing from wowbagger_evals).
 """
 
 from __future__ import annotations
@@ -15,6 +20,20 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+
+class EngageError(RuntimeError):
+    """Standard error type for the engage pipeline."""
+
+
+def notify(title: str, body: str, enabled: bool) -> None:
+    """Desktop notification via notify-send; no-op when disabled."""
+    if not enabled:
+        return
+    subprocess.run(
+        ["notify-send", "-a", "engage", "-t", "15000", title, body],
+        check=False,
+    )
 
 
 def now_iso() -> str:
