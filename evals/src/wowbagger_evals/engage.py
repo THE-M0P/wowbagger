@@ -38,6 +38,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 from collections.abc import Callable
@@ -1477,19 +1478,37 @@ def run_list_specialists(args: argparse.Namespace) -> int:
         return 0
     print(f"Pack: {pack}")
     print(f"{len(rows)} specialist(s)\n")
-    key_w = max([len("SPECIALIST")] + [len(r["key"]) for r in rows]) + 2
-    desc_w = max([len("DESCRIPTION")] + [len(r["description"]) for r in rows]) + 2
-    img_w = max([len("IMAGE")] + [len(r["image"]) for r in rows]) + 2
-    print(
-        f"{'SPECIALIST':<{key_w}}{'DESCRIPTION':<{desc_w}}"
-        f"{'IMAGE':<{img_w}}TRIGGER / PROFILES"
-    )
+    # One block per specialist, wrapped to the terminal: the old single-row
+    # table padded DESCRIPTION to the longest description (~190 chars), wider
+    # than any terminal, so rows wrapped mid-word and columns misaligned.
+    term_w = max(60, shutil.get_terminal_size().columns)
+    broken: list[str] = []
     for r in rows:
-        profiles = "profiles ok" if r["profiles_ok"] else "MISSING profile file(s)"
-        print(
-            f"{r['key']:<{key_w}}{r['description']:<{desc_w}}"
-            f"{r['image']:<{img_w}}{r['trigger']}  [{profiles}]"
-        )
+        head = f"{r['key']}  [{r['image']}]"
+        for line in textwrap.wrap(
+            f"triggers: {r['trigger']}",
+            width=term_w,
+            initial_indent=f"{head}  ",
+            subsequent_indent="    ",
+        ):
+            print(line)
+        if r["description"]:
+            for line in textwrap.wrap(
+                r["description"],
+                width=term_w - 4,
+                initial_indent="    ",
+                subsequent_indent="    ",
+            ):
+                print(line)
+        if not r["profiles_ok"]:
+            missing = [
+                p for p in (r["explorer"], r["auditor"]) if p and not (pack / p).is_file()
+            ]
+            print(f"    profiles: MISSING profile file(s): {', '.join(missing)}")
+            broken.append(r["key"])
+        print()
+    if not broken:
+        print(f"profiles: ok for all {len(rows)}")
     return 0
 
 

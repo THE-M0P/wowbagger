@@ -1357,6 +1357,13 @@ def test_list_specialists_text_and_json(
     assert "any: binary:apk" in out  # trigger column
     assert "MISSING profile file" in out
 
+    # The text layout wraps to the terminal: no line may exceed it.
+    monkeypatch.setenv("COLUMNS", "100")
+    rc = engage.main(["specialists", "--specialist-pack", str(pack)])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert all(len(line) <= 100 for line in out.splitlines())
+
     rc = engage.main(["specialists", "--specialist-pack", str(pack), "--json"])
     data = json.loads(capsys.readouterr().out)
     assert data["pack"] == str(pack.resolve())
