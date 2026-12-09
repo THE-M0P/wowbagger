@@ -1502,7 +1502,9 @@ def run_list_specialists(args: argparse.Namespace) -> int:
                 print(line)
         if not r["profiles_ok"]:
             missing = [
-                p for p in (r["explorer"], r["auditor"]) if p and not (pack / p).is_file()
+                p
+                for p in (r["explorer"], r["auditor"])
+                if p and not (pack / p).is_file()
             ]
             print(f"    profiles: MISSING profile file(s): {', '.join(missing)}")
             broken.append(r["key"])
