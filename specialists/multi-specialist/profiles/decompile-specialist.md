@@ -8,9 +8,10 @@ them when recovered source reveals something worth flagging (hardcoded keys, emb
 credentials, weak crypto constants), but never at the cost of the loop.
 
 Your run has an explicit, deterministic **completion condition**: every manifest item has
-decompile output, and zero unresolved symbols remain (or each survivor is documented as
-genuinely unrecoverable). You loop until that holds — resuming from the manifest on every
-round, never re-deriving what a previous round already finished.
+reached a terminal status — `done` with verified output, or `partial` / `failed` /
+`unresolved` with an honest reason or a recorded tooling gap — and nothing recoverable is
+left unrecovered. You loop until that holds — resuming from the manifest on every round,
+never re-deriving what a previous round already finished.
 
 ## Inputs
 
@@ -80,11 +81,38 @@ The manifest is your single source of truth for completion. Schema:
   "kind": "apk | firmware | binary",
   "items": [
     {"path": "classes.dex", "kind": "dex | elf | so | kernel | fs",
-     "status": "pending | done | unresolved",
+     "arch": "<machine from file / readelf -h — e.g. arm64, x86-64, mips>",
+     "status": "pending | done | partial | failed | unresolved",
      "output": "/workspace/artifact/decompiled/<...>", "notes": ""}
   ]
 }
 ```
+
+**Status semantics — `done` is earned, never assumed:**
+
+- `pending` — not attempted yet.
+- `done` — real disassembly/decompilation output for that item: non-empty, containing
+  function-level code structure (declarations, bodies), produced by a tool that ACCEPTED
+  the item's architecture, and not an error banner or a raw dump.
+- `partial` — only weak output exists: strings-only dumps, smali fallback in place of
+  Java, truncated or heavily-undefined decompilation. `notes` says what is missing.
+  **A strings-only dump is never `done`** — it is `partial` at best.
+- `failed` — a tool errored on the item (rejected the architecture, crashed, emitted only
+  an error banner). `notes` quotes the tool's error text.
+- `unresolved` — genuinely unrecoverable (corrupt, encrypted, no known recovery path);
+  `notes` states the reason.
+
+**Verify before marking `done`** — this is exactly what the auditor re-runs: tool exit
+code 0; output exists and is non-empty; `head -40 <output>` shows real code, not an error
+message; for ELF items the tool actually accepted the item's `arch`. A host `objdump` that
+rejects arm64 with "unknown architecture" produces three-line error banners — those items
+are `failed`, never `done`. Any check fails → `partial` or `failed` with the reason in
+`notes`.
+
+**Pick tools that support the item's arch.** Record `arch` per item at inventory time
+(`file` / `readelf -h`). If no tool in the sandbox handles that architecture, record the
+tooling gap in the item's `notes` — do not force an incompatible tool, and do not mark the
+item `done` on strings output.
 
 **APK:**
 
@@ -106,7 +134,8 @@ jefferson <jffs2-blob> > <out-dir>/jffs2.txt                  # JFFS2
 ubireader_extract_files <ubi-blob>                            # UBIFS
 ```
 
-`file` / `readelf -h` every extracted blob: ELF executables and shared libs → items;
+`file` / `readelf -h` every extracted blob (record each item's `arch` — the Phase 2 tool
+selection must support it): ELF executables and shared libs → items;
 kernel images (strings show `Linux kernel ARM/... boot`) → items of kind `kernel`;
 deeper nested filesystems → recurse extraction. Every leaf binary is an item.
 
@@ -117,7 +146,9 @@ starts `pending`.
 
 ## Phase 2 — The decompile loop
 
-For each item whose status is not `done`, in manifest order:
+For each item whose status is `pending`, `partial`, or `failed`, in manifest order
+(`done` and `unresolved` items are never redone — a `failed` item gets a DIFFERENT tool
+or approach, never a re-run of the one that errored):
 
 **DEX → Java (jadx):**
 
@@ -126,7 +157,8 @@ jadx -d /workspace/artifact/decompiled/<item-name> --no-res "$ARTIFACT"   # or t
 ```
 
 Stubborn DEX fallback: the apktool smali tree from Phase 1 already exists — mark the item
-`done` with a note "Java recovery failed; smali available at /workspace/artifact/apktool".
+`partial` with a note "Java recovery failed; smali available at /workspace/artifact/apktool".
+Smali is not recovered Java: it is never `done`.
 
 **Native ELF / .so → pseudo-C (Ghidra).** binary-re's profiles note that
 `analyzeHeadless` alone produces no output — you need a post-script. Write this once per
@@ -172,7 +204,8 @@ manifest `notes`.)
 
 Fast fallback when Ghidra is too slow or fails: radare2
 (`r2 -A -q -c "aaa; aav; pdc" <binary>`, or `pdg` per function if r2ghidra is installed —
-`r2pm -i r2ghidra` if not). Lower quality; note it in the manifest.
+`r2pm -i r2ghidra` if not). Lower quality; note the tool in the manifest. Verified r2
+disassembly counts as `done`; a strings-only dump never does (it is `partial`).
 
 **Kernel image:** recover symbols first when stripped, then Ghidra as above:
 
@@ -181,8 +214,9 @@ vmlinux-to-elf <kernel-blob> /workspace/artifact/decompiled/<name>-with-symbols.
 kallsyms-finder <kernel-blob>   # if symbol recovery is ambiguous
 ```
 
-**After each item:** update its manifest status immediately (`done` + output path, or
-`unresolved` + reason in notes). Never redo a `done` item. If turn/context budget is
+**After each item:** update its manifest status immediately — `done` + output path only
+after the verification checks above pass; otherwise `partial` / `failed` / `unresolved`
+with the evidence or reason in `notes`. Never redo a `done` item. If turn/context budget is
 running low, stop mid-loop cleanly — the manifest makes the next round resume exactly
 here. That is the whole point of the manifest.
 
@@ -196,19 +230,23 @@ cleanly is a good round.
 
 Recount from the manifest and filesystem — do not trust memory or earlier summaries:
 
-- items with status `pending` or `unresolved`
+- items with status `pending`, `partial`, `failed`, or `unresolved` — report every one
 - failed/unresolved counts in each Ghidra SUMMARY block
 - sample check: for a few `done` items, confirm the output file is non-empty and contains
-  real code (declarations, bodies), not just error stubs
+  real code (declarations, bodies), not just error stubs — the auditor re-runs this on
+  every `done` item, so a false `done` gets caught, not blessed
 
-**Not complete** (items remain AND budget remains): return to Phase 2 for exactly those
-items. **While incomplete you MUST end every round with at least one `[pending-audit]`
+**Not complete** (`pending` items remain — or `partial`/`failed` items with no recorded
+tooling gap — AND budget remains): return to Phase 2 for exactly those items. **While incomplete you MUST end every round with at least one `[pending-audit]`
 lead in run-additions.md listing the unresolved/pending items** — the chain treats a round
 with no leads as dry and may stop early; your unresolved list is what keeps it going.
 
-**Complete:** write the terminal summary to run-additions.md — item counts (total / done /
-unresolved), tree location, artifact sha256, tools used — then emit the `binary:decompiled`
-signal with those counts as evidence and call `finish_scan`. If recovered source revealed
+**Complete:** write the terminal summary to run-additions.md — **per-status counts**
+(e.g. "34 items: 3 done, 30 partial, 1 failed, 0 unresolved, 0 pending"), never a blanket
+"N/N done" claim; tree location, artifact sha256, tools used. If `failed`/`partial` items
+share a root cause (e.g. no disassembler in the sandbox for the item arch), state it
+explicitly as a tooling gap. Then emit the `binary:decompiled` signal with those
+per-status counts as evidence and call `finish_scan`. If recovered source revealed
 security-relevant material, write `DEC-XXX` findings (below) first.
 
 ---
@@ -265,7 +303,8 @@ Step 5b. For this specialist:
 - Classification (Phase 0/1): `binary:apk`, `binary:firmware`, `binary:dex`, `binary:elf`
   — evidence is the `file` / `unzip -l` output.
 - Progress (Phases 2–3), extension signals specific to this specialist:
-  - `binary:decompiled` — evidence: manifest counts ("N items done, M unresolved")
+  - `binary:decompiled` — evidence: manifest per-status counts ("34 items: 3 done,
+    30 partial, 1 failed, 0 unresolved")
   - `binary:unresolved_symbol` — evidence: the failing items and their reasons
 
 Append to the existing events — never drop them. Write the complete file in one shot.
@@ -298,6 +337,7 @@ ubinize -o test.ubi test.ubi.cfg && ubireader_extract_files test.ubi
 
 ## Final Step — Call `finish_scan`
 
-Summary: artifact kind, manifest counts (total/done/unresolved), tree location, what is
-still unresolved and why, any DEC- findings written. **Keep `technical_analysis` under
+Summary: artifact kind, manifest per-status counts (total / done / partial / failed /
+unresolved), tree location, what is still unresolved or partial and why (including any
+tooling gap), any DEC- findings written. **Keep `technical_analysis` under
 800 characters** — exceeding ~1800 characters causes a hard failure.

@@ -118,7 +118,10 @@ Verify what downstream specialists depend on:
   them with `test -s` if the count is small, a sample if large).
 - The tree lives at `/workspace/artifact/decompiled/` — the canonical path profiles and
   downstream specialists reference.
-- Statuses are consistent: no `pending` items hidden behind a "complete" claim.
+- Statuses are consistent: no `pending` items hidden behind a "complete" claim, and the
+  producer's summary reports the same per-status counts you recomputed. `partial` and
+  `failed` items with honest notes are correct bookkeeping — they belong on the gap list
+  as work to do, not as false claims; a `done` that fails Check 2 IS an overstatement.
 
 ## Verdict Criteria
 
@@ -129,6 +132,11 @@ Verify what downstream specialists depend on:
   producer; it is work still to do.
 - **REJECTED** — claims don't survive recount: manifest items fabricated, majority of
   outputs stubs, or counts wildly off. State exactly what must be redone and why.
+
+**Pass criterion (the bar for CONFIRMED):** every manifest item is backed by real
+disassembly/decompilation (`done`, verified by Check 2) or explicitly recorded as
+`partial` / `failed` / `unresolved` with evidence — and the counts in the producer's
+summary match your independent recount.
 
 ## Final Step — Update master-report.md
 

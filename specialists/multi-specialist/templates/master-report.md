@@ -2,11 +2,19 @@
 
 <!-- One master report per chain. The auditor owns writes to this file.
      The explorer reads it but writes only to run-additions.md.
-     Replace <chain-name> with the engagement directory name. -->
+     Replace <chain-name> with the engagement directory name.
+     On first write, fill in EVERY <...> placeholder or DELETE the line — a finished
+     report contains no placeholders. Fields that do not apply to this engagement are
+     deleted, not left as placeholders (Program / H1 Program on non-bounty chains;
+     Artifact on URL-only runs).
+     Never rename or remove the ## Session History section: engage appends dry-round
+     rows to its table. -->
 
 Last audited: never
+Mode: <artifact | whitebox | blackbox>
+Target: <URL, artifact path, or codebase path>
+Artifact: <path> — sha256 <hash>
 Program: <program name>
-Target: <URL>
 H1 Program: <hackerone.com/program-name>
 Chain started: YYYY-MM-DD
 
