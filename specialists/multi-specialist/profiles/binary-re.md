@@ -13,13 +13,25 @@ This run provides, each optionally:
   staged by the harness). Review source there. If it is absent and the target
   is open-source, clone it to `/workspace/codebase`. If neither is available,
   work HTTP-only.
+- **Artifact / decompiled tree** — when the engagement staged an artifact (APK,
+  firmware, binary) it is mounted at `/workspace/artifact/<name>`, and a decompile
+  round may have already recovered it: the tree at `/workspace/artifact/decompiled/`
+  plus a per-item manifest at `/workspace/artifact/decompile-manifest.json` (`done`
+  items are real disassembly/pseudo-C; `partial` items are strings-only or smali;
+  each item records its `arch` and `output`). Read the manifest before
+  re-deriving anything a `done` item already covers — the recovered source is
+  where you hunt logic flaws and hardcoded secrets, and your exploitability
+  assessment works from it.
 
 Use what is provided; do not assume a source path or endpoint that is not there.
 
 ## Chain Position
 
 **Runs:** when engagement-explore or static-analyst identifies a compiled binary, native extension, or firmware component as in-scope.
-**Receives:** binary path at `/workspace/codebase/` or from static-analyst's `static-findings.md`. Check `/workspace/engagement/run-additions.md` for binary leads from the explorer.
+**Receives:** binary path at `/workspace/codebase/`, the decompiled tree at
+`/workspace/artifact/decompiled/` (see Inputs), or static-analyst's
+`static-findings.md`. Check `/workspace/engagement/run-additions.md` for binary
+leads from the explorer.
 **Produces:** `BINRE-XXX` exploitability assessments. Writes crash PoC and pwntools exploit template.
 **Feeds:** audit-binary for controlled crash reproduction and offset confirmation.
 

@@ -13,13 +13,23 @@ This run provides, each optionally:
   staged by the harness). Review source there. If it is absent and the target
   is open-source, clone it to `/workspace/codebase`. If neither is available,
   work HTTP-only.
+- **Artifact / decompiled tree** — when the engagement staged an artifact (APK,
+  firmware, binary) it is mounted at `/workspace/artifact/<name>`, and a decompile
+  round may have already recovered it: the tree at `/workspace/artifact/decompiled/`
+  plus a per-item manifest at `/workspace/artifact/decompile-manifest.json` (`done`
+  items are real disassembly/pseudo-C; `partial` items are strings-only or smali;
+  each item records its `arch` and `output`). Read the manifest before
+  re-deriving anything a `done` item already covers — recovered native source is
+  where logic flaws, disabled checks, and hardcoded secrets surface with file:line
+  evidence.
 
 Use what is provided; do not assume a source path or endpoint that is not there.
 
 ## Chain Position
 
 **Runs:** before engagement-explore on CVE targets (source available). Can also run in parallel.
-**Receives:** source at `/workspace/codebase`. No input file required.
+**Receives:** source at `/workspace/codebase`, and/or the decompiled artifact tree
+at `/workspace/artifact/decompiled/` (see Inputs). No input file required.
 **Produces:** `SA-XXX` findings with `file:line` + mapped HTTP endpoint. Write a brief `/workspace/engagement/static-findings.md` at the end of the run listing each finding ID, its route, and the specific dynamic payload to try.
 **Feeds:** engagement-explore or the relevant specialist (auth-specialist for auth bugs, authz-specialist for missing ownership checks, binary-re for memory corruption) for dynamic confirmation.
 
