@@ -1401,6 +1401,12 @@ def _run_with_specialist(args: argparse.Namespace) -> int:
         image = _resolve_specialist_image(key, entry, ns.sandbox_image)
         if image is not None:
             ns.sandbox_image = image
+        elif entry.get("image"):
+            _log(
+                f"specialist: {key} declares image {entry['image']!r} but no base "
+                "sandbox image is configured — strix will fall back to its own "
+                "default image, which likely lacks this specialist's tools"
+            )
         _log(
             f"specialist: {key} ({entry.get('description', 'no description')})  "
             f"image={ns.sandbox_image}"

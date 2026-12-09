@@ -188,17 +188,23 @@ def _apply_nuclei_templates_mount(create_kwargs: dict[str, Any]) -> None:
 
 
 def _apply_run_labels(create_kwargs: dict[str, Any]) -> None:
+    # The session-key label must not be gated on STRIX_RUN_ID: wowbagger's
+    # engage sets only STRIX_SESSION_KEY, and teardown / the TTL reaper find
+    # containers by the strix-session-key label. Gating it on RUN_ID silently
+    # leaked every sandbox container (none were ever labeled, so none were
+    # ever found and removed).
     run_id = os.getenv("STRIX_RUN_ID")
-    if not run_id:
+    session_key = os.getenv("STRIX_SESSION_KEY", "").strip()
+    if not run_id and not session_key:
         return
     labels = create_kwargs.setdefault("labels", {})
     if not isinstance(labels, dict):
         return
-    labels["strix-run-id"] = run_id
+    if run_id:
+        labels["strix-run-id"] = run_id
     run_type = os.getenv("STRIX_RUN_TYPE")
     if run_type:
         labels["strix-run-type"] = run_type
-    session_key = os.getenv("STRIX_SESSION_KEY", "").strip()
     if session_key:
         labels["strix-session-key"] = session_key
 

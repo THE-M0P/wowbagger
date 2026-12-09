@@ -34,6 +34,10 @@ from wowbagger_evals.staging import collect_engagement_artifacts
 from wowbagger_evals.staging import stage_engagement
 
 
+def _log(msg: str) -> None:
+    print(f"[engage] {msg}", flush=True)
+
+
 # NOTE (R-04): bountybench.py has a sibling (raises BountyBenchError, different header);
 # the divergence is intentional — different error types and report titles.
 def write_audit_profile(output_path: Path, sources: list[Path]) -> None:
@@ -164,6 +168,81 @@ def _build_strix_env(
     if v := os.environ.get("SEARXNG_URL"):
         strix_env["SEARXNG_URL"] = v
     return strix_env
+
+
+def _session_container_images(session_key: str) -> list[str]:
+    """Best-effort image refs of containers labeled with this session key.
+
+    Returns ``[]`` when docker is unavailable or the query fails — callers
+    treat that as "cannot verify", never as a mismatch.
+    """
+    try:
+        out = subprocess.run(
+            [
+                "docker",
+                "ps",
+                "-a",
+                "--filter",
+                f"label=strix-session-key={session_key}",
+                "--format",
+                "{{.Image}}",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if out.returncode != 0:
+        return []
+    return [line.strip() for line in out.stdout.splitlines() if line.strip()]
+
+
+def _image_ref_matches(expected: str, actual: str) -> bool:
+    """Compare a requested image ref to a docker-reported one.
+
+    Docker resolves an untagged ref (``wowbagger-re``) to ``:latest`` and
+    reports it that way, so a missing tag on the requested side is not a
+    mismatch.
+    """
+    if expected == actual:
+        return True
+    if "/" not in expected and ":" not in expected and "@" not in expected:
+        return actual == f"{expected}:latest"
+    return False
+
+
+def _verify_sandbox_image(
+    plan: dict[str, Any], *, phase: str, common_kwargs: dict[str, Any]
+) -> None:
+    """Record the actual image of the session's container(s) in the manifest.
+
+    The engage side passes the resolved specialist image via STRIX_IMAGE; if
+    the container that actually ran is something else, the phase's results are
+    untrustworthy (the 2026-12-09 decompile chain audited on the base image and
+    promoted nothing). Best-effort: no docker / no labeled container means
+    "cannot verify", which is logged but not an error.
+    """
+    expected = str(common_kwargs.get("sandbox_image") or "")
+    session_key = str(common_kwargs.get("session_key") or "")
+    if not expected or not session_key:
+        return
+    actual = _session_container_images(session_key)
+    if not actual:
+        _log(
+            f"[{phase}] sandbox image check: no container labeled "
+            f"{session_key} — cannot verify (requested {expected})"
+        )
+        return
+    if any(_image_ref_matches(expected, ref) for ref in actual):
+        _log(f"[{phase}] sandbox image verified: {', '.join(actual)}")
+        return
+    plan["sandbox_image_mismatch"] = {"requested": expected, "actual": actual}
+    _log(
+        f"[{phase}] SANDBOX IMAGE MISMATCH: requested {expected}, "
+        f"container(s) report {', '.join(actual)}"
+    )
 
 
 def _run_strix(
@@ -327,6 +406,11 @@ def _run_strix(
 
     env = os.environ.copy()
     env.update(strix_env)
+    phase = "audit" if audit_mode else "explore"
+    _log(
+        f"strix env [{phase}]: STRIX_IMAGE={strix_env.get('STRIX_IMAGE', '<unset>')!r} "
+        f"STRIX_SESSION_KEY={strix_env.get('STRIX_SESSION_KEY', '<unset>')!r}"
+    )
     stdout_log = run_dir / "strix.stdout.log"
     stderr_log = run_dir / "strix.stderr.log"
     started = now_iso()
@@ -358,5 +442,12 @@ def _run_strix(
         }
     )
     collect_engagement_artifacts(plan)
+    _verify_sandbox_image(plan, phase=phase, common_kwargs=common_kwargs)
     _write_manifest(run_dir / "manifest.json", plan)
+    if mismatch := plan.get("sandbox_image_mismatch"):
+        raise EngageError(
+            f"{phase}: sandbox image mismatch — requested "
+            f"{mismatch['requested']!r}, container(s) ran {mismatch['actual']!r}; "
+            f"results are untrustworthy (see manifest sandbox_image_mismatch)"
+        )
     return plan

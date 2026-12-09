@@ -55,13 +55,34 @@ def apply_config_override(path: Path) -> None:
     logger.info("config override applied: %s", path)
 
 
+def _read_env_block(path: Path) -> dict[str, str]:
+    """Read the raw ``{"env": {...}}`` block from a config file ({} on any failure)."""
+    try:
+        data: object = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    env_raw: object = data.get("env", {})
+    if not isinstance(env_raw, dict):
+        return {}
+    return {str(k): str(v) for k, v in cast("dict[str, Any]", env_raw).items()}
+
+
 def persist_current() -> None:
-    """Write currently-set env vars to the active config file (0o600)."""
+    """Write currently-set env vars to the active config file (0o600).
+
+    Merges into the existing file: keys not set in this process keep their
+    previously persisted values. A bare overwrite silently dropped entries
+    (e.g. STRIX_IMAGE) whenever a process without them rewrote the file —
+    the next process then resolved a different image and ran the audit on
+    the wrong sandbox (the 2026-12-09 decompile chain).
+    """
     s = load_settings()
     target = _override or _DEFAULT_PATH
     target.parent.mkdir(parents=True, exist_ok=True)
 
-    env_block: dict[str, str] = {}
+    env_block: dict[str, str] = _read_env_block(target)
     for sub_name in type(s).model_fields:
         sub_model = getattr(s, sub_name)
         if not isinstance(sub_model, BaseModel):

@@ -192,7 +192,11 @@ def _add_run_args(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--sandbox-image",
         metavar="IMAGE",
-        default=None,
+        # Apply the ENGAGE_SANDBOX_IMAGE / config sandbox_image default here:
+        # the parser used to default to None and nothing ever filled it in,
+        # so specialist image resolution silently got no base and strix fell
+        # back to its own default image (the 2026-12-09 audit-on-base bug).
+        default=_SANDBOX_IMAGE_DEFAULT,
         help=(
             "Docker image for strix sandbox "
             "(default: ENGAGE_SANDBOX_IMAGE env / config sandbox_image"
@@ -261,7 +265,7 @@ def _add_smoke_args(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--sandbox-image",
         metavar="IMAGE",
-        default=None,
+        default=_SANDBOX_IMAGE_DEFAULT,
         help=(
             "Docker image to smoke-test "
             "(default: ENGAGE_SANDBOX_IMAGE env / config sandbox_image"
