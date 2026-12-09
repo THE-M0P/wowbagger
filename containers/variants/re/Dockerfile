@@ -6,7 +6,7 @@
 # (those two have no Python 3.14 wheels). Plus the firmware/APK extraction
 # kit: apktool + jadx (APK), sasquatch + mtd-utils/u-boot tools + the
 # firmware filesystem helpers (jefferson, ubi-reader, vmlinux-to-elf). Plus
-# runtime emulation: cross-libc sysroots (arm64/armhf) so qemu-user-static
+# runtime emulation: cross-libc sysroots (arm64/armhf/mips) so qemu-user-static
 # runs DYNAMICALLY linked firmware binaries, and gdb-multiarch to debug them.
 #
 # Layer order matters (docker builds are sequential): expensive + immutable
@@ -153,6 +153,31 @@ RUN apt-get update && \
         libc6-arm64-cross libc6-armhf-cross gdb-multiarch && \
     rm -rf /var/lib/apt/lists/* && \
     ln -sf /app/.venv313/bin/ROPgadget /usr/local/bin/ROPgadget
+
+# MIPS sysroots: Kali's archive ships no mips cross-libc (Debian dropped the
+# packages from sid — MIPS is being phased out — but they remain in the
+# trixie pool under cross-toolchain-base-mipsen). Fetch the pinned .debs
+# (_all = pure sysroot data; no dependency resolution) and extract with
+# dpkg -x. Verified in-image: qemu-mipsel/mips -L <sysroot> libc.so.6 prints
+# its version. mipsn32el skipped — the n32 ABI is not a firmware target.
+# Sysroot paths: /usr/mips-linux-gnu, /usr/mipsel-linux-gnu,
+# /usr/mips64el-linux-gnuabi64.
+ARG MIPS_CROSS_VERSION=2.40-5cross1
+ARG MIPS_CROSS_MIPS_SHA256=08c21369c28d46e4fb6a560c2e5f0d91556690d90432992dbe3d611a688efd80
+ARG MIPS_CROSS_MIPSEL_SHA256=6f2973ab4b79a106283920e70de0dca3ba293fb21731603455d6138d632707e5
+ARG MIPS_CROSS_MIPS64EL_SHA256=2d18f4f67845b963065411d10b88d3e49c34b6cf506da7973e26dac805b95bff
+RUN set -eux; \
+    base="https://deb.debian.org/debian/pool/main/c/cross-toolchain-base-mipsen"; \
+    for entry in "mips ${MIPS_CROSS_MIPS_SHA256}" \
+                 "mipsel ${MIPS_CROSS_MIPSEL_SHA256}" \
+                 "mips64el ${MIPS_CROSS_MIPS64EL_SHA256}"; do \
+        set -- $entry; arch=$1; sha=$2; \
+        curl -fsSL "${base}/libc6-${arch}-cross_${MIPS_CROSS_VERSION}_all.deb" \
+            -o "/tmp/libc6-${arch}-cross.deb"; \
+        echo "${sha}  /tmp/libc6-${arch}-cross.deb" | sha256sum -c -; \
+        dpkg -x "/tmp/libc6-${arch}-cross.deb" /; \
+        rm "/tmp/libc6-${arch}-cross.deb"; \
+    done
 
 # Variant marker — the smoke test reads this to scope its required tool list.
 # Kept last so it is the only layer rebuilt by any of the layers above.

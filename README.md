@@ -194,7 +194,7 @@ The agent has full shell access inside the container. Tools by category:
 | **Injection** | `sqlmap` · `commix` · `tplmap` · `smuggler` · `dalfox` · `kxss` |
 | **Auth / Crypto** | `jwt_tool` · `testssl.sh` · `padbuster` · `oauth2-pkce` · `totp-bruteforce` · `websocat` |
 | **Static analysis** | `semgrep` · `codeql` · `bandit` · `trufflehog` · `gitleaks` · `trivy` · `retire` · `govulncheck` · `pip-audit` · `ast-grep` · `tree-sitter` |
-| **Binary / RE** | `gdb` · `gdb-multiarch` · `strace` · `ltrace` · `radare2` · `ghidra-headless` · `pwntools` · `angr` · `ROPgadget` · `checksec` · `binwalk` · `qemu-user-static` + arm64/armhf cross sysroots |
+| **Binary / RE** | `gdb` · `gdb-multiarch` · `strace` · `ltrace` · `radare2` · `ghidra-headless` · `pwntools` · `angr` · `ROPgadget` · `checksec` · `binwalk` · `qemu-user-static` + arm64/armhf/mips cross sysroots |
 | **Cloud / Infra** | `aws` · `kubectl` · `pacu` · `scoutsuite` · `cloud_enum` · `cloud-metadata-probe` · `docker` |
 | **Protocols** | `grpcurl` · `websocat` · `mosquitto-clients` · `redis-tools` · `swaks` · `interactsh-client` |
 | **Brute-force** | `hydra` · `medusa` · `hashcat` |

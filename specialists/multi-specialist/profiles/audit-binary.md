@@ -61,7 +61,13 @@ then use the runner convention for every execution in this audit:
 | x86-64 / i386 (host) | *empty — run natively* |
 | AArch64 (arm64) | `qemu-aarch64 -L /usr/aarch64-linux-gnu` |
 | ARM (armhf, 32-bit) | `qemu-arm -L /usr/arm-linux-gnueabihf` |
-| MIPS (mips/mipsel) | **no sysroot in the image** — record the gap; static-only confirmation |
+| MIPS little-endian (mipsel) | `qemu-mipsel -L /usr/mipsel-linux-gnu` |
+| MIPS big-endian (mips) | `qemu-mips -L /usr/mips-linux-gnu` |
+| MIPS64 little-endian (mips64el) | `qemu-mips64el -L /usr/mips64el-linux-gnuabi64` |
+| Other (riscv, ppc, …) | **no sysroot in the image** — record the gap; static-only confirmation |
+
+If the artifact ships an extracted rootfs, prefer `-L <extracted-rootfs>` — the
+device's exact libc/loader; the cross sysroots are the fallback.
 
 GDB steps for foreign archs use `gdb-multiarch` attached to
 `$RUNNER -g 1234 "$BINARY"` (`target remote :1234`); register names differ

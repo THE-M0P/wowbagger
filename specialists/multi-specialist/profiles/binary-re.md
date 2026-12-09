@@ -175,7 +175,15 @@ convention):
 | x86-64 / i386 (host) | *none — run natively* |
 | AArch64 (arm64) | `qemu-aarch64 -L /usr/aarch64-linux-gnu` |
 | ARM (armhf, 32-bit) | `qemu-arm -L /usr/arm-linux-gnueabihf` |
-| MIPS (mips/mipsel) | **no sysroot in the image** — record the gap, assess statically, or obtain a sysroot |
+| MIPS little-endian (mipsel) | `qemu-mipsel -L /usr/mipsel-linux-gnu` |
+| MIPS big-endian (mips) | `qemu-mips -L /usr/mips-linux-gnu` |
+| MIPS64 little-endian (mips64el) | `qemu-mips64el -L /usr/mips64el-linux-gnuabi64` |
+| Other (riscv, ppc, …) | **no sysroot in the image** — record the gap; assess statically or obtain a sysroot |
+
+**Exactness note:** when the artifact ships its own rootfs (extracted firmware
+filesystem — binwalk/sasquatch/jefferson output), prefer `-L <extracted-rootfs>`
+over the cross sysroot: that is the device's exact libc and loader. The cross
+sysroots are the fallback for bare binaries with no rootfs alongside.
 
 ```bash
 # arm64 example — $RUNNER wraps every execution below (host arch: RUNNER="")
@@ -371,7 +379,7 @@ signal (`file` output, the disassembly).
 | ghidra-headless | Headless decompilation of complex binaries | `ghidra-headless /tmp/proj NewProj -import "$BINARY" -deleteProject` |
 | gdb | Dynamic analysis: run to crash, inspect registers, set breakpoints | `gdb -q -batch -ex "run < /tmp/cyclic.bin" -ex "info registers rip" --args "$BINARY"` |
 | gdb-multiarch | GDB for foreign-arch binaries under qemu-user (`qemu -g <port>` + `target remote :<port>`) | `gdb-multiarch -q -batch -ex "target remote :1234" -ex "info registers" "$BINARY"` |
-| qemu-aarch64 / qemu-arm | Run dynamically linked arm64/armhf binaries against the cross sysroots | `qemu-aarch64 -L /usr/aarch64-linux-gnu "$BINARY"` |
+| qemu-user-static (qemu-aarch64 / qemu-arm / qemu-mipsel / qemu-mips / qemu-mips64el) | Run dynamically linked arm64/armhf/mips* binaries against the cross sysroots (Phase 4.0 runner table) | `qemu-aarch64 -L /usr/aarch64-linux-gnu "$BINARY"` |
 | ROPgadget | Gadget discovery for ROP chains (venv313 script, symlinked onto PATH) | `ROPgadget --binary "$BINARY" --only "pop\|ret"` |
 | ltrace | Library call tracing (gets, strcpy, malloc, free) | `ltrace -e "gets:strcpy:system" "$BINARY" <<< "AAAA"` |
 | strace | Syscall tracing (execve, openat, read, write) | `strace -e trace=execve,read "$BINARY" <<< "AAAA"` |
@@ -379,7 +387,6 @@ signal (`file` output, the disassembly).
 | pwntools | Exploit framework: cyclic patterns, ROP, ELF analysis, process spawn | `/app/.venv313/bin/python3 -c "from pwn import cyclic; ..."` |
 | angr | Symbolic execution: find input that reaches target address | `/app/.venv313/bin/python3 -c "import angr; proj=angr.Project('$BIN', auto_load_libs=False); ..."` |
 | hashcat | Offline hash cracking (leaked hashes from binary strings) | `-m 0 hashes.txt rockyou.txt` |
-| qemu-user-static | Run cross-arch binaries (ARM, MIPS, RISC-V) on x86 host | `qemu-arm-static "$ARM_BINARY"` |
 | nm / strings (binutils) | Symbol table dump, printable string extraction | `nm -D "$BINARY"` / `strings "$BINARY" \| grep -i password` |
 | searchsploit | Exploit-DB lookup for known CVEs in identified components | `searchsploit "OpenSSL 1.0.1"` |
 | pycryptodome | Crypto math: padding oracle, ECB→CBC analysis, key derivation | `python3 -c "from Crypto.Cipher import AES; ..."` |
