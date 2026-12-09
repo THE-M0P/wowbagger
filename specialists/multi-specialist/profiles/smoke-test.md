@@ -162,9 +162,10 @@ in this variant is NOT a FAIL (that is a scope matter, handled by SKIP in
 the per-variant tool lists). Do not add extra binary-presence checks here.
 
 Example: `r2pipe` is in this list and imports in every image (it is a base
-venv package). The `r2` **binary** it drives is re-variant — that binary is
-what Phase 5 SKIPs on non-re images. Do not SKIP `r2pipe` itself in Phase 5:
-its import is already covered here, and skipping it again double-counts it.
+venv package). The `r2` **binary** it drives is re-variant — on non-re images
+Phase 5 SKIPs both that binary and the r2pipe deep-open test (which needs it);
+the import check here is r2pipe's only coverage on those images. Do not SKIP
+r2pipe's *import* in Phase 5 — that would double-count it.
 
 ```bash
 /app/.venv/bin/python3 -c "
@@ -483,8 +484,10 @@ else:
     print('FAIL r2: found 0 functions'); sys.exit(1)
 " 2>/dev/null || fail "r2" "aflj returned no JSON or 0 functions"
 
-# r2pipe (venv)
-/app/.venv/bin/python3 -c "
+# r2pipe (venv) — the deep-open test needs the r2 binary (re variant only);
+# non-re images verify importability in Phase 4 and SKIP the open test here.
+if [[ "$VARIANT" == "re" ]]; then
+  /app/.venv/bin/python3 -c "
 import r2pipe
 r = r2pipe.open('/tmp/smoke-bin')
 r.cmd('aaa')
@@ -492,6 +495,9 @@ fns = r.cmdj('aflj')
 print('PASS r2pipe:', len(fns or []), 'functions')
 r.quit()
 " 2>/dev/null || fail "r2pipe" "import or open failed"
+else
+  skip "r2pipe open test" "r2 binary is re-variant only; import covered in Phase 4"
+fi
 
 # pwntools (venv313 — Python 3.13, no 3.14 wheel)
 /app/.venv313/bin/python3 -c "
