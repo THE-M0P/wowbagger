@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from wowbagger_evals import engage
+from wowbagger_evals import sandbox
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -288,7 +289,7 @@ def test_teardown_removes_container_and_state(tmp_path, monkeypatch):
     )
     docker_bin.chmod(docker_bin.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
-    monkeypatch.setattr(engage, "_STRIX_HOME", tmp_path / "strix-home")
+    monkeypatch.setattr(sandbox, "_STRIX_HOME", tmp_path / "strix-home")
 
     state_dir = tmp_path / "strix-home" / "sandbox-sessions"
     state_dir.mkdir(parents=True)

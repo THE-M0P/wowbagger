@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from wowbagger_evals import engage
+from wowbagger_evals import sandbox
 from wowbagger_evals.engage import EngageError
 
 # ---------------------------------------------------------------------------
@@ -284,12 +285,12 @@ def test_reap_stale_sandbox(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     reaped: list[str] = []
     exported: list[Any] = []
     monkeypatch.setattr(
-        engage, "_docker_session_containers", lambda k: ["fresh1", "stale1"]
+        sandbox, "_docker_session_containers", lambda k: ["fresh1", "stale1"]
     )
     ages = {"fresh1": 1.0, "stale1": 30.0}
-    monkeypatch.setattr(engage, "_container_age_hours", lambda cid: ages[cid])
+    monkeypatch.setattr(sandbox, "_container_age_hours", lambda cid: ages[cid])
     monkeypatch.setattr(
-        engage,
+        sandbox,
         "_export_caido_logs",
         lambda key, eng, containers=None: exported.append(containers),
     )
@@ -309,8 +310,8 @@ def test_teardown_sandbox_drops_state(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     removed: list[str] = []
-    monkeypatch.setattr(engage, "_docker_session_containers", lambda k: ["cid9"])
-    monkeypatch.setattr(engage, "_export_caido_logs", lambda *a, **k: None)
+    monkeypatch.setattr(sandbox, "_docker_session_containers", lambda k: ["cid9"])
+    monkeypatch.setattr(sandbox, "_export_caido_logs", lambda *a, **k: None)
 
     def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
         if argv[:2] == ["docker", "rm"]:
@@ -322,7 +323,7 @@ def test_teardown_sandbox_drops_state(
     state_dir.mkdir(parents=True)
     state_file = state_dir / "wb-key.json"
     state_file.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(engage, "_STRIX_HOME", tmp_path / "strix-home")
+    monkeypatch.setattr(sandbox, "_STRIX_HOME", tmp_path / "strix-home")
 
     engage._teardown_sandbox("wb-key")
     assert removed == ["cid9"]
@@ -605,7 +606,7 @@ def test_resolve_specialist_image(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_exists(image: str) -> bool:
         return exists.get(image, True)
 
-    monkeypatch.setattr(engage, "_docker_image_exists", fake_exists)
+    monkeypatch.setattr(sandbox, "_docker_image_exists", fake_exists)
     base = "ghcr.io/THE-M0P/wowbagger:latest"
 
     assert engage._resolve_specialist_image("x", {}, None) is None
@@ -1280,7 +1281,7 @@ def test_main_run_specialist_builds_temp_pack_and_resolves_image(
         return 0
 
     monkeypatch.setattr(engage, "run_chain", fake_run_chain)
-    monkeypatch.setattr(engage, "_docker_image_exists", lambda img: True)
+    monkeypatch.setattr(sandbox, "_docker_image_exists", lambda img: True)
     rc = engage.main(
         [
             "run",

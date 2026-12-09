@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from wowbagger_evals import engage
+from wowbagger_evals import sandbox
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -74,7 +75,7 @@ def test_caido_login_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_exec(cid, body, token):
         return next(payloads)
 
-    monkeypatch.setattr(engage, "_caido_exec", fake_exec)
+    monkeypatch.setattr(sandbox, "_caido_exec", fake_exec)
     assert engage._caido_login("cid") is None
     assert engage._caido_login("cid") is None
     assert engage._caido_login("cid") == "tok-1"
@@ -85,7 +86,7 @@ def test_caido_pick_project_paths(monkeypatch: pytest.MonkeyPatch) -> None:
         def fake_exec(cid, body, token):
             return resp
 
-        monkeypatch.setattr(engage, "_caido_exec", fake_exec)
+        monkeypatch.setattr(sandbox, "_caido_exec", fake_exec)
         return engage._caido_pick_project("cid", "tok")
 
     assert run_case(None) is None
@@ -123,7 +124,7 @@ def test_caido_fetch_requests_pagination(monkeypatch: pytest.MonkeyPatch) -> Non
             calls["n"] += 1
             return responses[min(calls["n"], len(responses)) - 1]
 
-        monkeypatch.setattr(engage, "_caido_exec", fake_exec)
+        monkeypatch.setattr(sandbox, "_caido_exec", fake_exec)
         return engage._caido_fetch_requests("cid", "tok", "proj"), calls["n"]
 
     page1 = {
@@ -218,33 +219,35 @@ def test_export_caido_logs_paths(
             "_caido_exec should not be called with explicit containers"
         )
 
-    monkeypatch.setattr(engage, "_caido_exec", fake_exec)
+    monkeypatch.setattr(sandbox, "_caido_exec", fake_exec)
 
     # Disabled via env
     monkeypatch.setenv("STRIX_CAIDO_EXPORT", "0")
-    monkeypatch.setattr(engage, "_caido_login", lambda cid: "tok")
-    monkeypatch.setattr(engage, "_caido_pick_project", lambda cid, tok: ("pid", "proj"))
+    monkeypatch.setattr(sandbox, "_caido_login", lambda cid: "tok")
+    monkeypatch.setattr(
+        sandbox, "_caido_pick_project", lambda cid, tok: ("pid", "proj")
+    )
     engage._export_caido_logs("key", eng, containers=["cid1"])
     assert not (eng / "caido").exists()
     monkeypatch.delenv("STRIX_CAIDO_EXPORT")
 
     # No guest token → skipped
-    monkeypatch.setattr(engage, "_caido_login", lambda cid: None)
+    monkeypatch.setattr(sandbox, "_caido_login", lambda cid: None)
     engage._export_caido_logs("key", eng, containers=["cid1"])
     assert not (eng / "caido").exists()
 
     # No project → skipped
-    monkeypatch.setattr(engage, "_caido_login", lambda cid: "tok")
-    monkeypatch.setattr(engage, "_caido_pick_project", lambda cid, tok: None)
+    monkeypatch.setattr(sandbox, "_caido_login", lambda cid: "tok")
+    monkeypatch.setattr(sandbox, "_caido_pick_project", lambda cid, tok: None)
     engage._export_caido_logs("key", eng, containers=["cid1"])
     assert not (eng / "caido").exists()
 
     # Success: one request exported to a .har
     monkeypatch.setattr(
-        engage, "_caido_pick_project", lambda cid, tok: ("pid", "my proj!")
+        sandbox, "_caido_pick_project", lambda cid, tok: ("pid", "my proj!")
     )
     monkeypatch.setattr(
-        engage,
+        sandbox,
         "_caido_fetch_requests",
         lambda cid, tok, pid: [{"host": "example.com", "method": "GET"}],
     )
@@ -259,7 +262,7 @@ def test_export_caido_logs_paths(
     def boom(cid, tok, pid):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(engage, "_caido_fetch_requests", boom)
+    monkeypatch.setattr(sandbox, "_caido_fetch_requests", boom)
     engage._export_caido_logs("key", eng, containers=["cid1"])  # must not raise
     out = capsys.readouterr().out
     assert "caido export: failed for" in out
@@ -300,13 +303,13 @@ def test_reap_stale_sandbox(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
         or subprocess.CompletedProcess(argv, 0, stdout="", stderr=""),
     )
     monkeypatch.setattr(
-        engage, "_docker_session_containers", lambda k: ["fresh", "old"]
+        sandbox, "_docker_session_containers", lambda k: ["fresh", "old"]
     )
     ages = {"fresh": 0.5, "old": 10.0}
-    monkeypatch.setattr(engage, "_container_age_hours", lambda cid: ages[cid])
+    monkeypatch.setattr(sandbox, "_container_age_hours", lambda cid: ages[cid])
     exported = []
     monkeypatch.setattr(
-        engage,
+        sandbox,
         "_export_caido_logs",
         lambda key, eng, containers=None: exported.extend(containers or []),
     )
@@ -328,9 +331,9 @@ def test_teardown_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     state_dir = tmp_path / "sandbox-sessions"
     state_dir.mkdir(parents=True)
     (state_dir / "key.json").write_text("{}")
-    monkeypatch.setattr(engage, "_STRIX_HOME", tmp_path)
+    monkeypatch.setattr(sandbox, "_STRIX_HOME", tmp_path)
     monkeypatch.setattr(
-        engage, "_docker_session_containers", lambda k: ["cid1", "cid2"]
+        sandbox, "_docker_session_containers", lambda k: ["cid1", "cid2"]
     )
     calls: list[list[str]] = []
     monkeypatch.setattr(
@@ -339,7 +342,7 @@ def test_teardown_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         lambda argv, **k: calls.append(list(argv))
         or subprocess.CompletedProcess(argv, 0, stdout="", stderr=""),
     )
-    monkeypatch.setattr(engage, "_export_caido_logs", lambda *a, **k: None)
+    monkeypatch.setattr(sandbox, "_export_caido_logs", lambda *a, **k: None)
 
     engage._teardown_sandbox("key", tmp_path / "eng")
     assert [c[3] for c in calls] == ["cid1", "cid2"]
@@ -348,7 +351,7 @@ def test_teardown_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
 
     # No containers: still drops the state file
     (state_dir / "key2.json").write_text("{}")
-    monkeypatch.setattr(engage, "_docker_session_containers", lambda k: [])
+    monkeypatch.setattr(sandbox, "_docker_session_containers", lambda k: [])
     engage._teardown_sandbox("key2")
     assert not (state_dir / "key2.json").exists()
 

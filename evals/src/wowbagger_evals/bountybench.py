@@ -23,8 +23,8 @@ from wowbagger_evals.config import (
 
 # Lazy import of engage helpers to avoid a cycle at module-import time:
 # engage imports config + watch, bountybench imports config — both are safe.
-from wowbagger_evals.engage import _session_key_for  # noqa: E402
-from wowbagger_evals.engage import _teardown_sandbox  # noqa: E402
+from wowbagger_evals.sandbox import _session_key_for  # noqa: E402
+from wowbagger_evals.sandbox import _teardown_sandbox  # noqa: E402
 
 
 SUPPORTED_MODES = {"detect"}
