@@ -92,6 +92,39 @@ def count_llm_turns(run_dir: Path) -> int:
     return turn_count
 
 
+def default_engagement_dir(args: Any, runs_dir: Path) -> Path:
+    """Default chain dir when ``--engagement`` is omitted:
+    ``<runs_dir>/engagements/<label>/chain-NNN``.
+
+    ``label`` is the target hostname, the artifact stem, or the codebase
+    directory name (in that precedence), suffixed with the specialist key for
+    ``--specialist`` runs. ``NNN`` is the next free chain number — callers
+    that create chains concurrently should pass an explicit --engagement.
+    """
+    label: str | None = None
+    target = getattr(args, "target", None)
+    artifact = getattr(args, "artifact", None)
+    codebase = getattr(args, "codebase", None)
+    if target:
+        from urllib.parse import urlparse
+
+        label = urlparse(str(target)).hostname or str(target)
+    elif artifact:
+        label = Path(str(artifact)).stem
+    elif codebase:
+        label = Path(str(codebase)).name
+    if not label:
+        label = "chain"
+    specialist = getattr(args, "specialist", None)
+    if specialist:
+        label = f"{label}-{specialist}"
+    base = runs_dir / "engagements" / label
+    n = 1
+    while (base / f"chain-{n:03d}").exists():
+        n += 1
+    return base / f"chain-{n:03d}"
+
+
 class PhaseTimer:
     """Accumulate per-phase wall-clock seconds (and optional turn counts).
 

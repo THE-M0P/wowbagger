@@ -1110,8 +1110,11 @@ def test_main_run_validation(
     with pytest.raises(SystemExit) as exc:
         engage.main(["run", "--target", "http://x", "--engagement", eng])
     assert exc.value.code == 2
-    # missing --engagement (argparse-level required)
-    with pytest.raises(SystemExit) as exc:
+    # missing --engagement: optional since the runs_dir-default change —
+    # run_chain receives None and derives <runs_dir>/engagements/<label>/chain-NNN
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(engage, "run_chain", lambda a: seen.update(vars(a)) or 0)
+    assert (
         engage.main(
             [
                 "run",
@@ -1121,7 +1124,9 @@ def test_main_run_validation(
                 str(tmp_path / "i.md"),
             ]
         )
-    assert exc.value.code == 2
+        == 0
+    )
+    assert seen["engagement"] is None
     # happy path dispatches to run_chain
     monkeypatch.setattr(engage, "run_chain", lambda a: 3)
     assert (

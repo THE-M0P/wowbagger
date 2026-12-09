@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from wowbagger_evals import common
 from wowbagger_evals import engage
 from wowbagger_evals import orchestrate
 from wowbagger_evals import sandbox
@@ -1182,6 +1183,39 @@ def test_build_parser_subcommands() -> None:
     build = parser.parse_args(["build", "--for", "re", "--all"])
     assert build.specialists == ["re"]
     assert build.all is True
+
+
+def test_run_parser_engagement_optional() -> None:
+    parser = engage.build_parser()
+    args = parser.parse_args(
+        ["run", "--target", "https://app.example.com", "--instructions", "/i"]
+    )
+    assert args.engagement is None
+    orch = parser.parse_args(["orchestrate", "--instructions", "/i"])
+    assert orch.engagement is None
+
+
+def test_default_engagement_dir_target_host(tmp_path: Path) -> None:
+    args = argparse.Namespace(
+        target="https://app.example.com/x",
+        artifact=None,
+        codebase=None,
+        specialist=None,
+    )
+    assert (
+        common.default_engagement_dir(args, tmp_path)
+        == tmp_path / "engagements" / "app.example.com" / "chain-001"
+    )
+
+
+def test_default_engagement_dir_artifact_specialist_increments(tmp_path: Path) -> None:
+    base = tmp_path / "engagements" / "app-decompile"
+    (base / "chain-001").mkdir(parents=True)
+    (base / "chain-002").mkdir()
+    args = argparse.Namespace(
+        target=None, artifact="/x/app.apk", codebase=None, specialist="decompile"
+    )
+    assert common.default_engagement_dir(args, tmp_path) == base / "chain-003"
 
 
 def test_build_pull_base_failure(

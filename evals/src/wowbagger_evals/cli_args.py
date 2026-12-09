@@ -26,10 +26,15 @@ def _add_run_args(p: argparse.ArgumentParser) -> None:
     # Chain config
     p.add_argument(
         "--engagement",
-        required=True,
+        default=None,
         type=Path,
         metavar="CHAIN_DIR",
-        help="engagement chain directory (created if absent)",
+        help=(
+            "engagement chain directory (created if absent; default: "
+            "<runs_dir>/engagements/<label>/chain-NNN, where <label> is the "
+            "target host, artifact stem, or codebase name — plus the "
+            "specialist key for --specialist runs)"
+        ),
     )
     p.add_argument(
         "--rounds",

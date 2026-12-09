@@ -23,8 +23,10 @@ from urllib.parse import urlparse
 from typing import Any
 
 from wowbagger_evals.common import EngageError
+from wowbagger_evals.common import default_engagement_dir as _default_engagement_dir
 from wowbagger_evals.common import notify as _notify
 from wowbagger_evals.common import now_iso
+from wowbagger_evals.config import RUNS_DIR as _RUNS_DIR
 from wowbagger_evals.config import SPECIALIST_PACK as _DEFAULT_SPECIALIST_PACK
 from wowbagger_evals.sandbox import _resolve_specialist_image
 from wowbagger_evals.specialist_matching import (
@@ -606,7 +608,10 @@ def run_orchestrate(args: argparse.Namespace) -> int:
     # (engage imports this module for chain-state helpers and main() dispatch).
     from wowbagger_evals.engage import run_chain
 
-    engagement_dir = args.engagement.expanduser().resolve()
+    if getattr(args, "engagement", None) is not None:
+        engagement_dir = args.engagement.expanduser().resolve()
+    else:
+        engagement_dir = _default_engagement_dir(args, _RUNS_DIR)
     if args.strix is None:
         print(
             "engage: strix not found — install strix-agent or set STRIX_BIN / config strix",

@@ -52,6 +52,7 @@ from wowbagger_evals.common import EngageError
 from wowbagger_evals.common import (
     PhaseTimer,
     count_llm_turns as _count_llm_turns,
+    default_engagement_dir as _default_engagement_dir,
     docker_image_exists as _docker_image_exists,
     notify as _notify,
     now_iso,
@@ -563,7 +564,10 @@ def _timed_phase(
 def run_chain(args: argparse.Namespace) -> int:
     timer = PhaseTimer()
     mode = _derive_mode(args)
-    engagement_dir = args.engagement.expanduser().resolve()
+    if getattr(args, "engagement", None) is not None:
+        engagement_dir = args.engagement.expanduser().resolve()
+    else:
+        engagement_dir = _default_engagement_dir(args, _RUNS_DIR)
     if args.strix is None:
         print(
             "engage: strix not found — install strix-agent or set STRIX_BIN / config strix",
