@@ -760,40 +760,81 @@ def _allocate_run_number(engagement_dir: Path, minimum: int = 1) -> int:
         return n
 
 
-def _live_staged_path(engagement_dir: Path, common_kwargs: dict[str, Any]) -> Path:
+def _live_workspace_path(
+    engagement_dir: Path, common_kwargs: dict[str, Any], leaf: str
+) -> Path:
     """Stable bind-mounted staging dir for persistent-sandbox runs.
 
-    Defaults to <engagement>/live/engagement; parallel specialist chains
-    namespace it per specialist (each gets its own container + live dir).
-    The final path element is always `engagement` so callers can treat the
-    result as a workspace root regardless of namespace.
+    ``<engagement>/<ns>/<leaf>`` where ``ns`` defaults to ``live`` and parallel
+    specialist chains namespace it per specialist (each gets its own container +
+    live dir). The named wrappers below pin ``leaf`` so the sandbox mount is
+    canonical regardless of what the user named their source.
     """
     ns = common_kwargs.get("stage_namespace") or "live"
-    return engagement_dir / ns / "engagement"
+    return engagement_dir / ns / leaf
+
+
+def _live_staged_path(engagement_dir: Path, common_kwargs: dict[str, Any]) -> Path:
+    """Stable bind-mounted engagement-workspace staging dir.
+
+    The final path element is always ``engagement`` so callers can treat the
+    result as a workspace root regardless of namespace.
+    """
+    return _live_workspace_path(engagement_dir, common_kwargs, "engagement")
 
 
 def _live_codebase_path(engagement_dir: Path, common_kwargs: dict[str, Any]) -> Path:
-    """Stable bind-mounted codebase staging dir for persistent-sandbox runs.
+    """Stable bind-mounted codebase staging dir.
 
-    Mirrors :func:`_live_staged_path` but for the source codebase: the final
-    path element is always ``codebase`` so the sandbox mount is canonically
-    ``/workspace/codebase`` and every specialist profile can rely on it.
-    Parallel specialist chains namespace it per specialist.
+    The final path element is always ``codebase`` so the sandbox mount is
+    canonically ``/workspace/codebase`` and every specialist profile can rely
+    on it.
     """
-    ns = common_kwargs.get("stage_namespace") or "live"
-    return engagement_dir / ns / "codebase"
+    return _live_workspace_path(engagement_dir, common_kwargs, "codebase")
 
 
 def _live_artifact_path(engagement_dir: Path, common_kwargs: dict[str, Any]) -> Path:
-    """Stable bind-mounted artifact staging dir for persistent-sandbox runs.
+    """Stable bind-mounted artifact staging dir.
 
-    Mirrors :func:`_live_codebase_path` but for the artifact: the final path
-    element is always ``artifact`` so the sandbox mount is canonically
-    ``/workspace/artifact`` and the decompile-style specialists can rely on it.
-    Parallel specialist chains namespace it per specialist.
+    The final path element is always ``artifact`` so the sandbox mount is
+    canonically ``/workspace/artifact`` and the decompile-style specialists can
+    rely on it.
     """
-    ns = common_kwargs.get("stage_namespace") or "live"
-    return engagement_dir / ns / "artifact"
+    return _live_workspace_path(engagement_dir, common_kwargs, "artifact")
+
+
+def _stage_source(
+    source: Path, staged: Path, *, as_file: bool = False, wipe: bool = True
+) -> Path:
+    """Copy ``source`` into ``staged`` and return ``staged``.
+
+    The shared staging primitive behind :func:`_stage_codebase` (tree copy,
+    ``as_file=False``) and :func:`_stage_artifact` (single file wrapped in the
+    staged dir, ``as_file=True``).
+
+    ``wipe=True`` (non-persistent runs) removes any stale copy first.
+    ``wipe=False`` (persistent runs) copies in place so the adopted
+    container's bind-mount inode survives across rounds.
+    """
+    source = source.expanduser().resolve()
+    if as_file:
+        if not source.is_file():
+            raise EngageError(f"artifact file not found: {source}")
+    elif not source.is_dir():
+        raise EngageError(f"codebase directory not found: {source}")
+    staged = staged.expanduser().resolve()
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    if wipe and staged.exists():
+        shutil.rmtree(staged)
+    if as_file:
+        staged.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, staged / source.name)
+        return staged
+    ignore = shutil.ignore_patterns(
+        ".git", ".agents", ".codex", "__pycache__", ".pytest_cache"
+    )
+    shutil.copytree(source, staged, symlinks=True, ignore=ignore, dirs_exist_ok=True)
+    return staged
 
 
 def _stage_codebase(source: Path, staged: Path, *, wipe: bool) -> Path:
@@ -809,23 +850,7 @@ def _stage_codebase(source: Path, staged: Path, *, wipe: bool) -> Path:
     =False`` (persistent runs) copies in place with ``dirs_exist_ok`` so the
     adopted container's bind-mount inode survives across rounds.
     """
-    source = source.expanduser().resolve()
-    if not source.is_dir():
-        raise EngageError(f"codebase directory not found: {source}")
-    staged = staged.expanduser().resolve()
-    staged.parent.mkdir(parents=True, exist_ok=True)
-    ignore = shutil.ignore_patterns(
-        ".git", ".agents", ".codex", "__pycache__", ".pytest_cache"
-    )
-    if wipe:
-        if staged.exists():
-            shutil.rmtree(staged)
-        shutil.copytree(source, staged, symlinks=True, ignore=ignore)
-    else:
-        shutil.copytree(
-            source, staged, symlinks=True, ignore=ignore, dirs_exist_ok=True
-        )
-    return staged
+    return _stage_source(source, staged, as_file=False, wipe=wipe)
 
 
 def _stage_artifact(source: Path, staged: Path, *, wipe: bool) -> Path:
@@ -840,16 +865,7 @@ def _stage_artifact(source: Path, staged: Path, *, wipe: bool) -> Path:
     ``wipe=False`` (persistent runs) copies into the existing dir so the adopted
     container's bind-mount inode survives across rounds.
     """
-    source = source.expanduser().resolve()
-    if not source.is_file():
-        raise EngageError(f"artifact file not found: {source}")
-    staged = staged.expanduser().resolve()
-    staged.parent.mkdir(parents=True, exist_ok=True)
-    if wipe and staged.exists():
-        shutil.rmtree(staged)
-    staged.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, staged / source.name)
-    return staged
+    return _stage_source(source, staged, as_file=True, wipe=wipe)
 
 
 def _stage_gen_path(staged: Path) -> Path:
@@ -2492,7 +2508,7 @@ def _load_specialists_json(specialist_pack: Path) -> dict[str, Any]:
     if not path.is_file():
         raise EngageError(
             f"specialists.json not found in specialist pack: {specialist_pack}\n"
-            f"  Create {path} — see docs/runbooks/engage-pipeline-plan.md Phase 5."
+            f"  Create {path} — see ~/ai-lab/docs/runbooks/engage-pipeline-plan.md Phase 5."
         )
     try:
         return json.loads(path.read_text(encoding="utf-8"))
