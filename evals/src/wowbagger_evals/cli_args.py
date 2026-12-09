@@ -230,9 +230,9 @@ def _add_smoke_args(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--max-turns",
         type=int,
-        default=120,
+        default=999,
         metavar="N",
-        help="max LLM turns for the smoke run (default: 120)",
+        help='max LLM turns for the smoke run (default: 999 — effectively "stop on context pressure")',
     )
     p.add_argument(
         "--no-notify", action="store_true", help="suppress desktop notifications"

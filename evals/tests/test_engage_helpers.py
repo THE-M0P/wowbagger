@@ -1174,7 +1174,7 @@ def test_build_parser_subcommands() -> None:
     assert orch.parallel == 1
     assert orch.start_with is None
     smoke = parser.parse_args(["smoke"])
-    assert smoke.max_turns == 120
+    assert smoke.max_turns == 999
     assert smoke.max_smoke_loops == 5
     watch = parser.parse_args(["watch", "/e"])
     assert watch.engagement == Path("/e")
