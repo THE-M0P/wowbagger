@@ -17,6 +17,7 @@ import pytest
 from wowbagger_evals import engage
 from wowbagger_evals import orchestrate
 from wowbagger_evals import sandbox
+from wowbagger_evals import strix_run
 from wowbagger_evals.engage import EngageError
 
 # ---------------------------------------------------------------------------
@@ -1337,3 +1338,87 @@ def test_list_specialists_missing_pack(tmp_path: Path, capsys) -> None:
     rc = engage.main(["specialists", "--specialist-pack", str(tmp_path / "nope")])
     assert rc == 2
     assert "specialists.json" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# _build_strix_argv / _build_strix_env (R-03: direct tests for the extracted builders)
+# ---------------------------------------------------------------------------
+
+
+def test_build_strix_argv_order() -> None:
+    """Argv order and flag spellings are the contract with the strix CLI."""
+    argv = strix_run._build_strix_argv(
+        Path("/usr/local/bin/strix"),
+        target_url="http://app.local/",
+        codebase_target=Path("/ws/codebase"),
+        artifact_target=None,
+        staged_engagement=Path("/ws/engagement"),
+        staged_instructions=Path("/run/instructions.md"),
+        scan_mode=None,
+        max_turns=7,
+    )
+    assert argv == [
+        "/usr/local/bin/strix",
+        "-n",
+        "--target",
+        "http://app.local/",
+        "--target",
+        "/ws/codebase",
+        "--target",
+        "/ws/engagement",
+        "--instruction-file",
+        "/run/instructions.md",
+        "--scan-mode",
+        "standard",
+        "--max-turns",
+        "7",
+    ]
+
+
+def test_build_strix_argv_artifact_and_scan_mode() -> None:
+    """Artifact target slots in after codebase; explicit scan_mode passes through."""
+    argv = strix_run._build_strix_argv(
+        Path("strix"),
+        target_url=None,
+        codebase_target=None,
+        artifact_target=Path("/ws/artifact"),
+        staged_engagement=Path("/ws/e"),
+        staged_instructions=Path("/i"),
+        scan_mode="deep",
+        max_turns=3,
+    )
+    assert argv == [
+        "strix",
+        "-n",
+        "--target",
+        "/ws/artifact",
+        "--target",
+        "/ws/e",
+        "--instruction-file",
+        "/i",
+        "--scan-mode",
+        "deep",
+        "--max-turns",
+        "3",
+    ]
+
+
+def test_build_strix_env_keys() -> None:
+    """Env assembly: base keys always, conditional keys only when set."""
+    env = strix_run._build_strix_env(
+        {"session_key": "wb-abc", "sandbox_network": "net1", "llm": "m1"},
+        profile_file=Path("/run/profile.md"),
+        target_url="http://example.com/x",
+    )
+    assert env["STRIX_TELEMETRY"] == "0"
+    assert env["STRIX_COMPACT_ROOT_PROMPT_FILE"] == "/run/profile.md"
+    assert env["STRIX_SESSION_KEY"] == "wb-abc"
+    assert env["STRIX_DOCKER_SANDBOX_NETWORK"] == "net1"
+    # NO_PROXY_EXTRA is derived from the target URL's hostname only.
+    assert env["STRIX_SANDBOX_NO_PROXY_EXTRA"] == "example.com"
+    assert env["STRIX_LLM"] == "m1"
+
+    env2 = strix_run._build_strix_env({}, profile_file=Path("/p"), target_url=None)
+    assert "STRIX_SESSION_KEY" not in env2
+    assert "STRIX_SANDBOX_NO_PROXY_EXTRA" not in env2
+    assert env2["STRIX_COMPACT_ROOT_PROMPT_FILE"] == "/p"

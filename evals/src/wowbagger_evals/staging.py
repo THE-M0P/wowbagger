@@ -529,3 +529,11 @@ def _three_way_merge(base: str, ours: str, theirs: str) -> str:
         else ""
     )
     return "\n".join(result) + trailing
+
+
+def _bump_stage_gen(staged: Path) -> None:
+    """Record that a run staged/consumed the live workspace itself."""
+    with contextlib.suppress(OSError):
+        _stage_gen_path(staged).write_text(
+            str(_read_stage_gen(staged) + 1), encoding="utf-8"
+        )

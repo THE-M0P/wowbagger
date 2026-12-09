@@ -22,6 +22,7 @@ from wowbagger_evals import engage
 from wowbagger_evals import orchestrate
 from wowbagger_evals import sandbox
 from wowbagger_evals import staging
+from wowbagger_evals import strix_run
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -456,7 +457,7 @@ def test_run_strix_env_matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     )
     monkeypatch.setenv("TAVILY_API_KEY", "tav-key")
     monkeypatch.setenv("SEARXNG_URL", "http://searxng.local")
-    monkeypatch.setattr(engage, "_NUCLEI_TEMPLATES_DIR", tmp_path / "nuclei")
+    monkeypatch.setattr(strix_run, "_NUCLEI_TEMPLATES_DIR", tmp_path / "nuclei")
     (tmp_path / "nuclei").mkdir()
 
     plan = engage._run_strix(
