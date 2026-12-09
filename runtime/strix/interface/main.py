@@ -217,7 +217,7 @@ async def warm_up_llm(show_model_warning: bool = True) -> None:
             deduper_settings = make_model_settings(
                 None,
                 model_name=dedupe_model,
-                request_timeout=llm.timeout,
+                request_timeout=llm.preflight_timeout,
                 prompt_cache=False,
                 extra_headers=settings.dedupe.extra_headers,
                 has_tools=False,
@@ -238,7 +238,7 @@ async def warm_up_llm(show_model_warning: bool = True) -> None:
                     conversation_id=None,
                     prompt=None,
                 ),
-                timeout=llm.timeout,
+                timeout=llm.preflight_timeout,
             )
             logger.info("LLM warm-up succeeded for dedupe model %s", dedupe_model)
 
