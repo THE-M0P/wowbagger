@@ -49,10 +49,11 @@ Pull the pre-built image from GHCR (recommended — no build time):
 docker pull ghcr.io/the-m0p/wowbagger:latest
 ```
 
-Or build locally (~30 min on first build, layers cache on rebuild):
+Or build locally (base image; variants via `engage build` — ~30 min on first build,
+layers cache on rebuild):
 ```bash
 cd ~/src/wowbagger
-docker build -t wowbagger-sandbox:local -f containers/Dockerfile .
+docker build -t wowbagger-sandbox:local -f containers/base/Dockerfile .
 ```
 
 If you pulled from GHCR, your `sandbox_image` in config will be `ghcr.io/the-m0p/wowbagger:latest`.
@@ -206,7 +207,7 @@ sandbox_image = "wowbagger-sandbox:local"              # built locally
 
 ### `specialist_pack`
 
-Path to the specialist pack for `engage run --mode whitebox`. The pack is a directory of Markdown profiles that tell the agent what to test and how.
+Path to the specialist pack for `engage run` / `engage orchestrate`. The pack is a directory of Markdown profiles that tell the agent what to test and how.
 
 ```toml
 specialist_pack = "~/src/wowbagger/specialists/multi-specialist"
@@ -216,7 +217,7 @@ The repo includes two packs:
 
 | Pack | Path | Use with |
 |------|------|----------|
-| `multi-specialist` | `specialists/multi-specialist/` | `engage run` / `orchestrate` — 10 domain specialists, coordinator-driven; handles whitebox and black-box |
+| `multi-specialist` | `specialists/multi-specialist/` | `engage run` / `orchestrate` — 11 domain specialists, coordinator-driven; handles whitebox, black-box, and artifact-only |
 | `bug-bounty` | `specialists/bug-bounty/` | BountyBench — bench-only (detect mode) |
 
 For most engagements start with `multi-specialist`.
@@ -292,7 +293,6 @@ docker compose -f ~/src/myapp/docker-compose.yml up -d
 
 # 3. Run
 engage orchestrate \
-    --mode whitebox \
     --codebase ~/src/myapp \
     --target http://localhost:3000 \
     --instructions ~/engagements/myapp/instructions.md \
@@ -302,7 +302,7 @@ engage orchestrate \
 ### Black-box — live URL only
 
 ```bash
-engage run --mode target \
+engage run \
     --target https://app.example.com \
     --instructions ~/engagements/myapp/instructions.md \
     --engagement ~/engagements/myapp/chain-001

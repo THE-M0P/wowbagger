@@ -135,10 +135,11 @@ specialist to run next.
 - State persists in `chain-state.json` (`exhausted`, `current`, `rounds_by_specialist`);
   an interrupted specialist is re-offered on the next invocation.
 
-The shipped `specialists/multi-specialist` pack has 10 entries: the generic
-`engagement-explore` first pass, then `auth`, `authz`, `static`, `binary`, `cloud`,
-`protocol`, `llm`, `recon`, and `injection` (taint analysis) — each with a matching
-auditor profile.
+The shipped `specialists/multi-specialist` pack has 11 entries: the generic
+`engagement-explore` first pass, then `auth`, `authz`, `static`, `binary`, `decompile`
+(looping producer — fully decompiles an APK/firmware artifact), `cloud`, `protocol`,
+`llm`, `recon`, and `injection` (taint analysis) — each with a matching auditor
+profile. List them with `engage specialists`.
 
 ### 1.4 `engage smoke` — image verification
 
@@ -251,7 +252,14 @@ and telemetry (PostHog/scarf, disabled by `engage` via `STRIX_TELEMETRY=0`).
 
 ## 3. The sandbox image (containers/)
 
-`containers/Dockerfile` is a two-stage build on **Kali rolling** (digest-pinned):
+The image is **layered** (§8.4): `containers/base/Dockerfile` builds the foundation on
+**Kali rolling** (digest-pinned), and five thin variants sit on top of it —
+`containers/variants/{re,cloud,browser,protocol,static}/Dockerfile`, each a small delta
+built `FROM wowbagger-base` and stamped `/etc/wowbagger-variant`. Every specialist is
+pinned to a variant in `specialists.json` (`image` field); `engage build --for <keys>`
+builds what an orchestration needs locally.
+
+The base image is a two-stage build:
 
 - **Builder stage** compiles the Go tools (httpx, katana, cvemap, gospider, interactsh,
   govulncheck, grpcurl, waybackurls, gau, dnsx, hakrawler, kxss, amass) so the Go
@@ -261,8 +269,9 @@ and telemetry (PostHog/scarf, disabled by `engage` via `STRIX_TELEMETRY=0`).
   qemu-user-static, afl++), static analysis (semgrep, codeql, trivy, trufflehog,
   gitleaks, bandit, retire), cloud (aws cli, kubectl, pacu, scoutsuite), protocol
   clients (grpcurl, mosquitto, redis-tools, swaks), brute-force (hydra, medusa,
-  hashcat), a headless Chromium for `agent-browser`, Caido, Python venvs, SecLists, and
-  the `<tool>-parse` wrapper scripts.
+  hashcat), Caido, Python venvs, SecLists, and the `<tool>-parse` wrapper scripts.
+  (The headless Chromium for `agent-browser`, Ghidra/CodeQL, cloud CLIs, and the
+  static-analysis suite live in the variants above, not in base.)
 
 The image generates its own MITM CA at build time (`/app/certs/ca.p12`) and bakes
 it into the browser's NSS trust store (`~/.pki/nssdb`) in the same build step —
@@ -314,9 +323,12 @@ instruct the agent to use them. Custom probes ship too: `race-burst`, `llm-probe
 
 ### 3.3 CI
 
-`.github/workflows/docker-image.yml` rebuilds and pushes the image to
-`ghcr.io/THE-M0P/wowbagger` on any push touching `containers/` (tags: `latest` on
-main, `sha-<short>`, version tags), with GHA layer caching, linux/amd64 only.
+`.github/workflows/docker-image.yml` runs on any push touching `containers/` (and on
+tag/version dispatch): it builds the **base** image and publishes it to GHCR as both
+`wowbagger-base` and the legacy `wowbagger` name, then builds and pushes each of the five
+variants (`wowbagger-{re,cloud,browser,protocol,static}`, built against the freshly built
+base). Tags: `latest` on main, `sha-<short>`, version tags. GHA layer caching; linux/amd64
+only. `engage build` mirrors this locally.
 
 ---
 
@@ -326,7 +338,7 @@ A pack is a directory of **Markdown files only** — no code. Two ship:
 
 | Pack | Used by | Contents |
 |------|---------|----------|
-| `multi-specialist/` | `engage run` / `orchestrate` + `smoke` | 10 domain explorer/auditor pairs + `smoke-test.md` + `specialists.json`; handles whitebox and black-box (pass `--codebase` for source) |
+| `multi-specialist/` | `engage run` / `orchestrate` + `smoke` | 11 domain explorer/auditor pairs + `smoke-test.md` + `specialists.json`; handles whitebox, black-box (`--codebase`), and artifact-only (`--artifact`) |
 | `bug-bounty/` | BountyBench | `engagement-explore.md` + `audit-verify.md` (+ `detect-compact.md` for benchmarks), templates, `AGENTS.md` — bench-only |
 
 An explorer profile defines: the mission, the **attacker boundary** (what it may/may
@@ -357,7 +369,7 @@ Each session reads what the previous one wrote and never re-derives it; the
 ## 5. A full run, end to end
 
 ```
-$ engage orchestrate --mode whitebox --codebase ~/src/myapp --target http://localhost:3000 \
+$ engage orchestrate --codebase ~/src/myapp --target http://localhost:3000 \
       --instructions ~/engagements/myapp/instructions.md \
       --engagement ~/wowbagger-runs/engagements/myapp/chain-001
 

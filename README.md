@@ -35,7 +35,8 @@ git clone https://github.com/THE-M0P/wowbagger ~/src/wowbagger
 
 # 2. Get the sandbox image
 docker pull ghcr.io/THE-M0P/wowbagger:latest
-# or build locally: cd ~/src/wowbagger && docker build -t wowbagger-sandbox:local -f containers/Dockerfile .
+# or build locally (base image; variants on top via `engage build`):
+#   cd ~/src/wowbagger && docker build -t wowbagger-sandbox:local -f containers/base/Dockerfile .
 
 # 3. Install
 pip install -e ~/src/wowbagger/evals/
@@ -55,12 +56,16 @@ Full setup guide: [evals/SETUP.md](evals/SETUP.md)
 
 ## Modes
 
+The mode is **derived from the inputs** — there is no `--mode` flag. At least one of
+`--target` (running app), `--codebase` (source tree), or `--artifact` (APK/firmware/blob)
+is required; `--instructions` always is.
+
 ### Whitebox — source + running container
 
 Run against a target with access to its source code and a live container. Point `--codebase` at the repo and `--target` at the running app:
 
 ```bash
-engage run --mode whitebox \
+engage run \
     --codebase ~/src/myapp \
     --target http://localhost:3000 \
     --instructions ~/engagements/myapp/instructions.md \
@@ -75,7 +80,7 @@ The agent gets shell access in the sandbox with the codebase mounted — it can 
 An LLM coordinator reads the current findings and picks the best specialist to run next — auth specialist, static analyst, cloud specialist, etc. — until the surface is exhausted:
 
 ```bash
-engage orchestrate --mode whitebox \
+engage orchestrate \
     --codebase ~/src/myapp \
     --target http://localhost:3000 \
     --instructions ~/engagements/myapp/instructions.md \
@@ -88,7 +93,7 @@ engage orchestrate --mode whitebox \
 Point at a live URL. Provide an `instructions.md` with scope and test accounts:
 
 ```bash
-engage run --mode target \
+engage run \
     --target https://app.example.com \
     --instructions ~/programs/example/instructions.md \
     --engagement ~/engagements/example/chain-001 \
@@ -98,6 +103,28 @@ engage run --mode target \
 
 `--inject-header` adds a header to every proxied HTTP request (useful for H1 attribution).
 `--block-host` null-routes a domain inside the sandbox so the agent can't reach it.
+
+### Artifact-only — APK / firmware, no running app
+
+Point `--artifact` at a file (APK, firmware image, binary blob). It is wrapped and
+mounted at `/workspace/artifact/<name>` in the sandbox; `--codebase DIR` alone works
+too for source-only review:
+
+```bash
+engage run --artifact ~/samples/app.apk \
+    --instructions ~/engagements/samples/instructions.md
+```
+
+### One specialist, no coordinator
+
+List what a pack contains (keys, images, trigger rules, profile checks), then run a
+single specialist's chain directly:
+
+```bash
+engage specialists                                  # list the pack's specialists
+engage run --specialist decompile --artifact ~/samples/firmware.bin \
+    --instructions ~/engagements/samples/instructions.md
+```
 
 ### Smoke test
 
@@ -184,7 +211,7 @@ SecLists is pre-installed at `/opt/SecLists`.
 
 | Pack | Command | Use case | Profiles |
 |------|---------|----------|---------|
-| [`specialists/multi-specialist/`](specialists/multi-specialist/) | `engage run` / `engage orchestrate` | Whitebox or black-box — pass `--codebase` to mount source | 10 domain specialists + smoke-test |
+| [`specialists/multi-specialist/`](specialists/multi-specialist/) | `engage run` / `engage orchestrate` | Whitebox, black-box, or artifact-only — `--codebase` mounts source, `--artifact` an APK/firmware | 11 domain specialists + smoke-test |
 | [`specialists/bug-bounty/`](specialists/bug-bounty/) | BountyBench | Bench-only (detect mode) | detect-compact + audit-verify |
 
 Each specialist pack is a directory of Markdown profiles. Profiles are the only thing the agent sees — swap them to change behavior without touching any code.

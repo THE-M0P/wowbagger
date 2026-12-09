@@ -3,24 +3,29 @@
 Runs explore→audit rounds sequentially, stopping on consecutive dry runs
 or when the round limit is reached. Notifies on completion.
 
-Modes:
-  whitebox  White-box target: source code + running container
-  target    Black-box URL target: live app, H1 program, CTF box, lab VM
+Modes (derived from the inputs — at least one of target/codebase/artifact is required;
+--instructions always is):
+  whitebox  Source code + running container (--codebase + --target)
+  target    Black-box URL target: live app, H1 program, CTF box, lab VM (--target)
+  artifact  APK/firmware/binary blob, no running app (--artifact)
 
 Usage:
-  engage run --mode whitebox \\
+  engage run \\
       --codebase ~/src/myapp \\
       --target http://localhost:3000 \\
       --instructions ~/engagements/myapp/instructions.md \\
       --engagement ~/wowbagger-runs/engagements/myapp/chain-001 \\
       --rounds 5 --stop-on-dry-runs 2
 
-  engage run --mode target --target https://app.example.com \\
+  engage run --target https://app.example.com \\
       --instructions ~/programs/example/instructions.md \\
       --engagement ~/wowbagger-runs/engagements/example/chain-001 \\
       --max-rounds 10 --stop-on-dry-runs 2
 
-See docs/runbooks/engage-pipeline-plan.md for full design.
+  engage run --artifact ~/samples/app.apk \\
+      --instructions ~/engagements/samples/instructions.md
+
+See ~/ai-lab/docs/runbooks/engage-pipeline-plan.md for the design.
 """
 
 from __future__ import annotations
@@ -3857,26 +3862,35 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 examples:
+  # The mode is derived from the inputs — at least one of --target / --codebase /
+  # --artifact is required; --instructions always is.
+
   # Whitebox (source code + running container):
-  engage run --mode whitebox \\
+  engage run \\
       --codebase ~/src/myapp \\
       --target http://localhost:3000 \\
       --instructions ~/engagements/myapp/instructions.md \\
       --engagement ~/wowbagger-runs/engagements/myapp/chain-001 \\
       --rounds 5 --stop-on-dry-runs 2
 
-  # Multi-specialist orchestration:
-  engage orchestrate --mode whitebox \\
-      --codebase ~/src/myapp \\
-      --target http://localhost:3000 \\
-      --instructions ~/engagements/myapp/instructions.md \\
-      --engagement ~/wowbagger-runs/engagements/myapp/chain-001 \\
-      --llm anthropic/claude-sonnet-5-5
-
   # Black-box target (H1, CTF, lab):
-  engage run --mode target --target https://app.example.com \\
+  engage run --target https://app.example.com \\
       --instructions ~/programs/example/instructions.md \\
       --engagement ~/wowbagger-runs/engagements/example/chain-001
+
+  # Artifact-only (APK / firmware — no running app):
+  engage run --artifact ~/samples/app.apk \\
+      --instructions ~/engagements/samples/instructions.md
+
+  # Multi-specialist orchestration (coordinator picks specialists):
+  engage orchestrate \\
+      --codebase ~/src/myapp --target http://localhost:3000 \\
+      --instructions ~/engagements/myapp/instructions.md \\
+      --engagement ~/wowbagger-runs/engagements/myapp/chain-001
+
+  # One specialist directly, no coordinator (see 'engage specialists' for keys):
+  engage run --specialist decompile --artifact ~/samples/firmware.bin \\
+      --instructions ~/engagements/samples/instructions.md
 """,
     )
     sub = parser.add_subparsers(dest="command", required=True)

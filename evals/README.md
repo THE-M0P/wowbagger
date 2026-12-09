@@ -19,9 +19,10 @@ Pull from GHCR (fastest):
 docker pull ghcr.io/THE-M0P/wowbagger:latest
 ```
 
-Or build locally (takes ~30 min on first build, layers cache on rebuild):
+Or build locally (base image; variants on top via `engage build` — first build takes
+~30 min, layers cache on rebuild):
 ```bash
-cd ~/src/wowbagger && docker build -t wowbagger-sandbox:local -f containers/Dockerfile .
+cd ~/src/wowbagger && docker build -t wowbagger-sandbox:local -f containers/base/Dockerfile .
 ```
 
 **3. Install this package**
@@ -48,8 +49,12 @@ Report lands in `~/wowbagger-runs/smoke/smoke-<timestamp>/smoke-master-report.md
 With `--max-smoke-loops N` (default 5) it loops if the context runs out mid-test, picking up where it left off.
 
 ### Whitebox — source code + running container
+
+The mode is derived from the inputs: `--target` (URL), `--codebase` (source tree), or
+`--artifact` (APK/firmware) — at least one required; `--instructions` always is.
+
 ```bash
-engage run --mode whitebox \
+engage run \
     --codebase ~/src/myapp \
     --target http://localhost:3000 \
     --instructions ~/engagements/myapp/instructions.md \
@@ -60,7 +65,7 @@ engage run --mode whitebox \
 
 ### Multi-specialist orchestration
 ```bash
-engage orchestrate --mode whitebox \
+engage orchestrate \
     --codebase ~/src/myapp \
     --target http://localhost:3000 \
     --instructions ~/engagements/myapp/instructions.md \
@@ -72,12 +77,30 @@ Runs engagement-explore → LLM coordinator picks next specialist → repeat unt
 
 ### Black-box target (H1, CTF, lab)
 ```bash
-engage run --mode target \
+engage run \
     --target https://app.example.com \
     --instructions ~/programs/example/instructions.md \
     --engagement ~/wowbagger-runs/engagements/example/chain-001 \
     --llm anthropic/claude-sonnet-5-5
 ```
+
+### Artifact-only (APK / firmware) or source-only
+```bash
+engage run --artifact ~/samples/app.apk \
+    --instructions ~/engagements/samples/instructions.md
+engage run --codebase ~/src/myapp \
+    --instructions ~/engagements/myapp/instructions.md   # no running app
+```
+The artifact is wrapped and mounted at `/workspace/artifact/<name>` in the sandbox.
+
+### List specialists / run one directly
+```bash
+engage specialists                    # keys, images, trigger rules, profile checks
+engage run --specialist decompile --artifact ~/samples/firmware.bin \
+    --instructions ~/engagements/samples/instructions.md
+```
+`--specialist KEY` runs that specialist's explorer+auditor chain with no coordinator
+(same mechanism orchestrate uses internally; resolves the specialist's image too).
 
 ### Watch a running engagement
 ```bash
