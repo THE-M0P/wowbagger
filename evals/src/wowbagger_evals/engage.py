@@ -44,6 +44,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -1573,16 +1574,166 @@ def _build_and_run_artifact(
 # ---------------------------------------------------------------------------
 
 
-def run_chain(args: argparse.Namespace) -> int:
-    # Mode is derived from the input flags: --codebase → whitebox (source tree),
-    # --artifact → artifact (a file, no running app), else target (URL-only
-    # black-box). There is no explicit --mode flag.
+def _derive_mode(args: argparse.Namespace) -> str:
+    """Derive the run mode from the input flags (there is no explicit --mode flag).
+
+    --codebase → whitebox (source tree), --artifact → artifact (a file, no
+    running app), else target (URL-only black-box).
+    """
     if args.codebase is not None:
-        mode = "whitebox"
-    elif getattr(args, "artifact", None) is not None:
-        mode = "artifact"
-    else:
-        mode = "target"
+        return "whitebox"
+    if getattr(args, "artifact", None) is not None:
+        return "artifact"
+    return "target"
+
+
+def _require_instructions_file(instructions_file: Path) -> bool:
+    """True when the --instructions file resolves; otherwise print the standard error."""
+    if instructions_file.is_file():
+        return True
+    print(
+        f"engage: instructions file not found: {instructions_file}\n"
+        f"  Copy specialists/multi-specialist/templates/instructions.md to that path "
+        f"and fill it in before running.",
+        file=sys.stderr,
+    )
+    return False
+
+
+def _setup_mode_inputs(
+    mode: str,
+    args: argparse.Namespace,
+    engagement_dir: Path,
+    specialist_pack: Path | None,
+    strix: Path,
+    common_kwargs: dict[str, Any],
+) -> Callable[..., dict[str, Any]] | None:
+    """Validate the mode-specific inputs and return the run_one closure.
+
+    Returns None when validation fails (the error is already on stderr); the
+    caller turns that into exit code 2. Validation order matches the original
+    per-mode branches exactly (codebase/artifact before instructions).
+    """
+    if mode == "whitebox":
+        codebase_dir = args.codebase.expanduser().resolve()
+        if not codebase_dir.is_dir():
+            print(
+                f"engage: codebase directory not found: {codebase_dir}", file=sys.stderr
+            )
+            return None
+        instructions_file = args.instructions.expanduser().resolve()
+        if not _require_instructions_file(instructions_file):
+            return None
+
+        def run_one_whitebox(
+            run_dir: Path, *, audit_mode: bool, max_turns: int
+        ) -> dict[str, Any]:
+            return _build_and_run_whitebox(
+                run_dir,
+                codebase_dir=codebase_dir,
+                target_url=args.target,
+                instructions_file=instructions_file,
+                engagement_dir=engagement_dir,
+                specialist_pack=specialist_pack,
+                strix=strix,
+                max_turns=max_turns,
+                audit_mode=audit_mode,
+                common_kwargs=common_kwargs,
+            )
+
+        return run_one_whitebox
+
+    if mode == "artifact":
+        artifact_file = args.artifact.expanduser().resolve()
+        if not artifact_file.is_file():
+            print(f"engage: artifact file not found: {artifact_file}", file=sys.stderr)
+            return None
+        instructions_file = args.instructions.expanduser().resolve()
+        if not _require_instructions_file(instructions_file):
+            return None
+
+        def run_one_artifact(
+            run_dir: Path, *, audit_mode: bool, max_turns: int
+        ) -> dict[str, Any]:
+            return _build_and_run_artifact(
+                run_dir,
+                artifact_file=artifact_file,
+                target_url=args.target,
+                instructions_file=instructions_file,
+                engagement_dir=engagement_dir,
+                specialist_pack=specialist_pack,
+                strix=strix,
+                max_turns=max_turns,
+                audit_mode=audit_mode,
+                common_kwargs=common_kwargs,
+            )
+
+        return run_one_artifact
+
+    if mode == "target":
+        instructions_file = args.instructions.expanduser().resolve()
+        if not _require_instructions_file(instructions_file):
+            return None
+
+        def run_one_target(
+            run_dir: Path, *, audit_mode: bool, max_turns: int
+        ) -> dict[str, Any]:
+            return _build_and_run_target(
+                run_dir,
+                target_url=args.target,
+                instructions_file=instructions_file,
+                engagement_dir=engagement_dir,
+                specialist_pack=specialist_pack,
+                strix=strix,
+                max_turns=max_turns,
+                audit_mode=audit_mode,
+                common_kwargs=common_kwargs,
+            )
+
+        return run_one_target
+
+    print(f"engage: unknown mode {mode!r}", file=sys.stderr)
+    return None
+
+
+def _run_phase(
+    run_one: Callable[..., dict[str, Any]],
+    run_dir: Path,
+    *,
+    label: str,
+    phase: str,
+    max_turns: int,
+    notify: bool,
+) -> bool:
+    """Run one explore/audit phase; log+notify and return False on error or failure.
+
+    ``phase`` ("explore"/"audit") appears lowercase in logs and capitalized in
+    notifications — matching the pre-refactor messages exactly.
+    """
+    try:
+        result = run_one(run_dir, audit_mode=(phase == "audit"), max_turns=max_turns)
+    except Exception as exc:
+        _log(f"{phase} {label} ERROR: {exc}")
+        _notify(
+            "Engage — chain aborted",
+            f"{phase.capitalize()} {label} error:\n{exc}",
+            notify,
+        )
+        return False
+    if result.get("status") != "completed":
+        rc = result.get("strix_returncode", "?")
+        _log(f"{phase} {label} FAILED (strix_returncode={rc}) — aborting chain")
+        _notify(
+            "Engage — chain aborted",
+            f"{phase.capitalize()} {label} failed (rc={rc})",
+            notify,
+        )
+        return False
+    return True
+
+
+def run_chain(args: argparse.Namespace) -> int:
+    mode = _derive_mode(args)
     engagement_dir = args.engagement.expanduser().resolve()
     if args.strix is None:
         print(
@@ -1632,99 +1783,10 @@ def run_chain(args: argparse.Namespace) -> int:
         common_kwargs["stage_namespace"] = args.stage_namespace
 
     # Mode-specific setup and validation
-    if mode == "whitebox":
-        codebase_dir = args.codebase.expanduser().resolve()
-        if not codebase_dir.is_dir():
-            print(
-                f"engage: codebase directory not found: {codebase_dir}", file=sys.stderr
-            )
-            return 2
-        instructions_file = args.instructions.expanduser().resolve()
-        if not instructions_file.is_file():
-            print(
-                f"engage: instructions file not found: {instructions_file}\n"
-                f"  Copy specialists/multi-specialist/templates/instructions.md to that path "
-                f"and fill it in before running.",
-                file=sys.stderr,
-            )
-            return 2
-        target_url = args.target
-
-        def run_one(
-            run_dir: Path, *, audit_mode: bool, max_turns: int
-        ) -> dict[str, Any]:
-            return _build_and_run_whitebox(
-                run_dir,
-                codebase_dir=codebase_dir,
-                target_url=target_url,
-                instructions_file=instructions_file,
-                engagement_dir=engagement_dir,
-                specialist_pack=specialist_pack,
-                strix=strix,
-                max_turns=max_turns,
-                audit_mode=audit_mode,
-                common_kwargs=common_kwargs,
-            )
-
-    elif mode == "artifact":
-        artifact_file = args.artifact.expanduser().resolve()
-        if not artifact_file.is_file():
-            print(f"engage: artifact file not found: {artifact_file}", file=sys.stderr)
-            return 2
-        instructions_file = args.instructions.expanduser().resolve()
-        if not instructions_file.is_file():
-            print(
-                f"engage: instructions file not found: {instructions_file}\n"
-                f"  Copy specialists/multi-specialist/templates/instructions.md to that path "
-                f"and fill it in before running.",
-                file=sys.stderr,
-            )
-            return 2
-        target_url = args.target
-
-        def run_one(
-            run_dir: Path, *, audit_mode: bool, max_turns: int
-        ) -> dict[str, Any]:
-            return _build_and_run_artifact(
-                run_dir,
-                artifact_file=artifact_file,
-                target_url=target_url,
-                instructions_file=instructions_file,
-                engagement_dir=engagement_dir,
-                specialist_pack=specialist_pack,
-                strix=strix,
-                max_turns=max_turns,
-                audit_mode=audit_mode,
-                common_kwargs=common_kwargs,
-            )
-    elif mode == "target":
-        instructions_file = args.instructions.expanduser().resolve()
-        if not instructions_file.is_file():
-            print(
-                f"engage: instructions file not found: {instructions_file}\n"
-                f"  Copy specialists/multi-specialist/templates/instructions.md to that path "
-                f"and fill it in before running.",
-                file=sys.stderr,
-            )
-            return 2
-        target_url = args.target
-
-        def run_one(
-            run_dir: Path, *, audit_mode: bool, max_turns: int
-        ) -> dict[str, Any]:
-            return _build_and_run_target(
-                run_dir,
-                target_url=target_url,
-                instructions_file=instructions_file,
-                engagement_dir=engagement_dir,
-                specialist_pack=specialist_pack,
-                strix=strix,
-                max_turns=max_turns,
-                audit_mode=audit_mode,
-                common_kwargs=common_kwargs,
-            )
-    else:
-        print(f"engage: unknown mode {mode!r}", file=sys.stderr)
+    run_one = _setup_mode_inputs(
+        mode, args, engagement_dir, specialist_pack, strix, common_kwargs
+    )
+    if run_one is None:
         return 2
 
     engagement_dir.mkdir(parents=True, exist_ok=True)
@@ -1840,26 +1902,14 @@ def run_chain(args: argparse.Namespace) -> int:
                 f"=== Round {round_num}/{max_rounds} ({run_label}) — resuming audit ==="
             )
             _log(f"audit:   {run_label}-audit ({audit_turns} turns max)")
-            try:
-                audit_result = run_one(
-                    audit_dir, audit_mode=True, max_turns=audit_turns
-                )
-            except Exception as exc:
-                _log(f"audit {run_label} ERROR: {exc}")
-                _notify(
-                    "Engage — chain aborted", f"Audit {run_label} error:\n{exc}", notify
-                )
-                return 1
-            if audit_result.get("status") != "completed":
-                rc = audit_result.get("strix_returncode", "?")
-                _log(
-                    f"audit {run_label} FAILED (strix_returncode={rc}) — aborting chain"
-                )
-                _notify(
-                    "Engage — chain aborted",
-                    f"Audit {run_label} failed (rc={rc})",
-                    notify,
-                )
+            if not _run_phase(
+                run_one,
+                audit_dir,
+                label=run_label,
+                phase="audit",
+                max_turns=audit_turns,
+                notify=notify,
+            ):
                 return 1
             _log(f"audit {run_label} done")
             completed_rounds += 1
@@ -1885,25 +1935,14 @@ def run_chain(args: argparse.Namespace) -> int:
         # ── Explore ──────────────────────────────────────────────────────────
         explore_dir = engagement_dir / f"{run_label}-explore"
         _log(f"explore: {run_label}-explore ({explore_turns} turns max)")
-        try:
-            explore_result = run_one(
-                explore_dir, audit_mode=False, max_turns=explore_turns
-            )
-        except Exception as exc:
-            _log(f"explore {run_label} ERROR: {exc}")
-            _notify(
-                "Engage — chain aborted", f"Explore {run_label} error:\n{exc}", notify
-            )
-            return 1
-
-        if explore_result.get("status") != "completed":
-            rc = explore_result.get("strix_returncode", "?")
-            _log(f"explore {run_label} FAILED (strix_returncode={rc}) — aborting chain")
-            _notify(
-                "Engage — chain aborted",
-                f"Explore {run_label} failed (rc={rc})",
-                notify,
-            )
+        if not _run_phase(
+            run_one,
+            explore_dir,
+            label=run_label,
+            phase="explore",
+            max_turns=explore_turns,
+            notify=notify,
+        ):
             return 1
 
         _log(f"explore {run_label} done")
@@ -1966,21 +2005,14 @@ def run_chain(args: argparse.Namespace) -> int:
                 common_kwargs=common_kwargs,
                 specialist_pack=specialist_pack,
             )
-        try:
-            audit_result = run_one(audit_dir, audit_mode=True, max_turns=audit_turns)
-        except Exception as exc:
-            _log(f"audit {run_label} ERROR: {exc}")
-            _notify(
-                "Engage — chain aborted", f"Audit {run_label} error:\n{exc}", notify
-            )
-            return 1
-
-        if audit_result.get("status") != "completed":
-            rc = audit_result.get("strix_returncode", "?")
-            _log(f"audit {run_label} FAILED (strix_returncode={rc}) — aborting chain")
-            _notify(
-                "Engage — chain aborted", f"Audit {run_label} failed (rc={rc})", notify
-            )
+        if not _run_phase(
+            run_one,
+            audit_dir,
+            label=run_label,
+            phase="audit",
+            max_turns=audit_turns,
+            notify=notify,
+        ):
             return 1
 
         _log(f"audit {run_label} done")
