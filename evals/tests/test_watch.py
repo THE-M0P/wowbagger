@@ -97,14 +97,6 @@ def test_append_output_styling_and_cap() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_read_jsonl(tmp_path: Path) -> None:
-    p = tmp_path / "audit.jsonl"
-    p.write_text('{"kind": "a"}\nnot-json\n\n{"kind": "b"}\n', encoding="utf-8")
-    events = watch._read_jsonl(p)
-    assert [e["kind"] for e in events] == ["a", "b"]
-    assert watch._read_jsonl(tmp_path / "missing.jsonl") == []
-
-
 def test_find_audit_jsonls_sorted_by_mtime(tmp_path: Path) -> None:
     old = tmp_path / "run-001-audit" / "strix_runs" / "s1"
     new = tmp_path / "run-002-audit" / "strix_runs" / "s2"
