@@ -20,6 +20,7 @@ import pytest
 
 from wowbagger_evals import engage
 from wowbagger_evals import sandbox
+from wowbagger_evals import staging
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -1492,7 +1493,7 @@ def test_prewarm_next_round_stages_and_marks(
         s.mkdir(parents=True, exist_ok=True)  # real staging creates the dir
         return True
 
-    monkeypatch.setattr(engage, "_stage_live_workspace", fake_stage)
+    monkeypatch.setattr(staging, "_stage_live_workspace", fake_stage)
     engage._prewarm_next_round(
         wait_dir=env["wait_dir"],
         engagement_dir=env["eng"],
@@ -1517,7 +1518,7 @@ def test_prewarm_next_round_gen_moved_drops_marker(
         (s.parent / ".stage-gen").write_text("2", encoding="utf-8")
         return True
 
-    monkeypatch.setattr(engage, "_stage_live_workspace", fake_stage)
+    monkeypatch.setattr(staging, "_stage_live_workspace", fake_stage)
     engage._prewarm_next_round(
         wait_dir=env["wait_dir"],
         engagement_dir=env["eng"],
@@ -1539,7 +1540,7 @@ def test_prewarm_next_round_staging_failure_swallowed(
     def boom(eng, s, pack, audit_mode=False, expected_gen=None):
         raise OSError("disk full")
 
-    monkeypatch.setattr(engage, "_stage_live_workspace", boom)
+    monkeypatch.setattr(staging, "_stage_live_workspace", boom)
     engage._prewarm_next_round(
         wait_dir=env["wait_dir"],
         engagement_dir=env["eng"],
