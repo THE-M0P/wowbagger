@@ -225,6 +225,13 @@ def _make_specialist_pack(
     shutil.copy2(base_pack / entry["explorer"], profiles_dir / "engagement-explore.md")
     shutil.copy2(base_pack / entry["auditor"], profiles_dir / "audit-verify.md")
 
+    # Carry the manifest so stage_engagement can render the specialist catalog
+    # (surface-triage maps the observed surface onto it). Without it the temp pack
+    # has no specialists.json and the catalog is silently skipped.
+    manifest_src = base_pack / "specialists.json"
+    if manifest_src.is_file():
+        shutil.copy2(manifest_src, pack_dir / "specialists.json")
+
     templates_src = base_pack / "templates"
     if templates_src.is_dir():
         shutil.copytree(templates_src, pack_dir / "templates", dirs_exist_ok=True)

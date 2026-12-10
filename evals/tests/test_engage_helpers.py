@@ -721,6 +721,102 @@ def test_make_specialist_pack(tmp_path: Path) -> None:
     assert (pack / "templates" / "master-report.md").read_text() == "# t\n"
 
 
+def test_make_specialist_pack_copies_manifest(tmp_path: Path) -> None:
+    # The temp pack must carry specialists.json so stage_engagement can render the
+    # specialist catalog (surface-triage maps the observed surface onto it).
+    base = tmp_path / "base"
+    (base / "profiles" / "web").mkdir(parents=True)
+    (base / "profiles" / "web" / "explore.md").write_text("# e\n", encoding="utf-8")
+    (base / "profiles" / "web" / "audit.md").write_text("# a\n", encoding="utf-8")
+    (base / "specialists.json").write_text('{"web": {}}', encoding="utf-8")
+    pack = engage._make_specialist_pack(
+        base,
+        "web",
+        {"explorer": "profiles/web/explore.md", "auditor": "profiles/web/audit.md"},
+        tmp_path / "tmp",
+    )
+    assert (pack / "specialists.json").read_text() == '{"web": {}}'
+
+
+def _catalog_pack(tmp_path: Path, manifest: dict) -> Path:
+    pack = tmp_path / "pack"
+    pack.mkdir(parents=True, exist_ok=True)
+    (pack / "specialists.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return pack
+
+
+_MANIFEST = {
+    "surface-triage": {
+        "description": "classify the surface",
+        "trigger_spec": {
+            "any": [],
+            "all": [],
+            "none": [],
+            "always": True,
+            "depends_on": [],
+        },
+    },
+    "decompile": {
+        "description": "decompile artifacts",
+        "trigger_spec": {
+            "any": ["binary:firmware"],
+            "all": [],
+            "none": [],
+            "always": False,
+            "depends_on": [],
+        },
+    },
+}
+
+
+def test_render_specialist_catalog(tmp_path: Path) -> None:
+    from wowbagger_evals.staging import _render_specialist_catalog
+
+    cat = _render_specialist_catalog(_catalog_pack(tmp_path, _MANIFEST))
+    assert cat is not None
+    assert "surface-triage" in cat and "decompile" in cat
+    assert "binary:firmware" in cat  # trigger signals are surfaced
+    assert "always" in cat  # triage's always flag is rendered
+
+
+def test_render_specialist_catalog_missing_manifest(tmp_path: Path) -> None:
+    from wowbagger_evals.staging import _render_specialist_catalog
+
+    # No specialists.json -> None (catalog is optional, never a hard failure).
+    assert _render_specialist_catalog(tmp_path) is None
+
+
+def test_render_specialist_catalog_corrupt_manifest(tmp_path: Path) -> None:
+    from wowbagger_evals.staging import _render_specialist_catalog
+
+    (tmp_path / "specialists.json").write_text("{not json", encoding="utf-8")
+    assert _render_specialist_catalog(tmp_path) is None
+
+
+def test_stage_engagement_stages_catalog(tmp_path: Path) -> None:
+    pack = _catalog_pack(tmp_path, _MANIFEST)
+    (pack / "templates").mkdir(exist_ok=True)
+    (pack / "templates" / "master-report.md").write_text("# M\n", encoding="utf-8")
+    src = tmp_path / "src"
+    src.mkdir()
+    staged = tmp_path / "staged"
+    engage.stage_engagement(src, staged, audit_mode=False, specialist_pack=pack)
+    cat = staged / "specialist-catalog.md"
+    assert cat.is_file()
+    text = cat.read_text()
+    assert "decompile" in text and "binary:firmware" in text
+
+
+def test_stage_engagement_without_manifest_has_no_catalog(tmp_path: Path) -> None:
+    pack = tmp_path / "pack"
+    (pack / "templates").mkdir(parents=True)
+    src = tmp_path / "src"
+    src.mkdir()
+    staged = tmp_path / "staged"
+    engage.stage_engagement(src, staged, audit_mode=False, specialist_pack=pack)
+    assert not (staged / "specialist-catalog.md").exists()
+
+
 def test_extract_leads_section() -> None:
     report = "# R\n\n## Findings\n- x\n\n## Leads\n\n- lead one\n- lead two\n\n## Ruled Out\n- y\n"
     leads = engage._extract_leads_section(report)

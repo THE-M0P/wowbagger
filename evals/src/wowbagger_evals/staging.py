@@ -29,6 +29,60 @@ def _log(msg: str) -> None:
 
 # NOTE (R-04): bountybench.py has a sibling stage_engagement — the divergence is
 # intentional (bb stages bench-specific files and defaults the pack); do not blind-merge.
+def _render_specialist_catalog(specialist_pack: Path) -> str | None:
+    """Render a compact catalog of every specialist in the pack.
+
+    Rendered fresh from the pack's ``specialists.json`` on every stage, so a newly
+    added specialist appears automatically — the surface-triage specialist maps the
+    observed surface onto whatever the manifest currently holds. Returns ``None``
+    when the pack has no readable ``specialists.json``; the catalog is optional and
+    staging simply skips it in that case (never a hard failure).
+    """
+    manifest_path = specialist_pack / "specialists.json"
+    if not manifest_path.is_file():
+        return None
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(manifest, dict):
+        return None
+
+    lines = [
+        "# Specialist Catalog",
+        "",
+        "Every specialist in this pack, the domain it covers, and the surface signals",
+        "it is dispatched on. Map the target's observed surface onto this list: record",
+        "the signals that are present, and report which specialists they point to.",
+        "",
+    ]
+    for key, entry in manifest.items():
+        if not isinstance(entry, dict):
+            continue
+        desc = entry.get("description", "")
+        spec = entry.get("trigger_spec")
+        parts: list[str] = []
+        if isinstance(spec, dict):
+            if spec.get("always"):
+                parts.append("always — runs first, no signal required")
+            for field, label in (
+                ("any", "any of"),
+                ("all", "all of"),
+                ("none", "excluded if any of"),
+            ):
+                sigs = spec.get(field) or []
+                if sigs:
+                    parts.append(f"{label}: {', '.join(sigs)}")
+            dep = spec.get("depends_on") or []
+            if dep:
+                parts.append(f"after: {', '.join(dep)}")
+        triggers = "; ".join(parts) if parts else (entry.get("triggers") or "manual")
+        lines.append(f"- **{key}** — {desc}")
+        lines.append(f"  - dispatched on: {triggers}")
+    lines.append("")
+    return "\n".join(lines)
+
+
 def stage_engagement(
     source_dir: Path,
     staged: Path,
@@ -67,6 +121,13 @@ def stage_engagement(
     surface = source_dir / "surface.json"
     if surface.is_file():
         shutil.copy2(surface, staged / "surface.json")
+
+    # The specialist catalog is rendered fresh from the pack manifest on every
+    # stage, so a newly added specialist appears automatically. surface-triage
+    # reads it to map the observed surface onto specialist domains.
+    catalog = _render_specialist_catalog(specialist_pack)
+    if catalog is not None:
+        (staged / "specialist-catalog.md").write_text(catalog, encoding="utf-8")
 
     staged.chmod(staged.stat().st_mode | 0o777)
     for f in staged.iterdir():

@@ -120,6 +120,14 @@ specialist to run next.
 - The pack's `specialists.json` is the manifest: each key maps to an explorer/auditor
   profile pair plus a `description`, a `covers` list (attack-surface areas it owns), and
   `triggers`.
+- **`surface-triage` bootstraps the engagement.** It is the only `always: true` specialist,
+  so on a fresh run it is the only candidate and runs first: it classifies the staged
+  surface (artifact / URL / source), records the dispatch signals to `surface.json`, and
+  writes a `## Surface Triage` mapping (via its auditor) into `master-report.md`. The
+  coordinator then dispatches from those signals. A rendered **specialist catalog** (every
+  specialist's domain + trigger signals) is staged from the manifest into each run at
+  `/workspace/engagement/specialist-catalog.md`; triage reads it, so a newly added
+  specialist appears automatically with no profile edit.
 - Before each specialist, `_coordinator_call()` sends a single-shot prompt to an LLM
   (direct Anthropic API, or any OpenAI-compatible endpoint via `--llm-api-base`)
   containing: the full `master-report.md`, the list of already-exhausted specialists,
@@ -135,11 +143,12 @@ specialist to run next.
 - State persists in `chain-state.json` (`exhausted`, `current`, `rounds_by_specialist`);
   an interrupted specialist is re-offered on the next invocation.
 
-The shipped `specialists/multi-specialist` pack has 11 entries: the generic
-`engagement-explore` first pass, then `auth`, `authz`, `static`, `binary`, `decompile`
-(looping producer — fully decompiles an APK/firmware artifact), `cloud`, `protocol`,
-`llm`, `recon`, and `injection` (taint analysis) — each with a matching auditor
-profile. List them with `engage specialists`.
+The shipped `specialists/multi-specialist` pack has 12 entries: `surface-triage` (the
+bootstrap — classifies the target as web / artifact / source, records the dispatch signals,
+and reports the specialist mapping), then `engagement-explore` (dispatched on
+`surface:web`), `auth`, `authz`, `static`, `binary`, `decompile` (looping producer — fully
+decompiles an APK/firmware artifact), `cloud`, `protocol`, `llm`, `recon`, and `injection`
+(taint analysis) — each with a matching auditor profile. List them with `engage specialists`.
 
 ### 1.4 `engage smoke` — image verification
 

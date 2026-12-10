@@ -212,3 +212,59 @@ class TestSurfaceJsonFlow:
             json.loads((eng / "surface.json").read_text())["events"][0]["signal"]
             == "cloud:s3"
         )
+
+
+# ---------------------------------------------------------------------------
+# surface-triage bootstrap — the sole always-first specialist
+# ---------------------------------------------------------------------------
+class TestSurfaceTriageBootstrap:
+    def test_fresh_run_only_triage_is_candidate(self, tmp_path):
+        # Mirrors the shipped pack: triage always=true, explore needs surface:web,
+        # decompile needs binary:*. On a fresh run with no signals the only
+        # candidate is the bootstrap.
+        manifest = {
+            "surface-triage": {"trigger_spec": _spec(always=True)},
+            "engagement-explore": {"trigger_spec": _spec(any_=["surface:web"])},
+            "decompile": {"trigger_spec": _spec(any_=["binary:firmware"])},
+        }
+        candidates, detected = engage._compute_candidates(
+            manifest,
+            tmp_path,
+            "report",
+            ["surface-triage", "engagement-explore", "decompile"],
+            [],
+        )
+        assert detected == set()
+        assert [k for k, _, _ in candidates] == ["surface-triage"]
+
+    def test_explore_dispatched_once_surface_web_recorded(self, tmp_path):
+        manifest = {
+            "surface-triage": {"trigger_spec": _spec(always=True)},
+            "engagement-explore": {"trigger_spec": _spec(any_=["surface:web"])},
+        }
+        _write_surface(tmp_path / "surface.json", ["surface:web"])
+        candidates, detected = engage._compute_candidates(
+            manifest,
+            tmp_path,
+            "report",
+            ["surface-triage", "engagement-explore"],
+            [],
+        )
+        assert detected == {"surface:web"}
+        explore = next(c for c in candidates if c[0] == "engagement-explore")
+        assert explore[1] == ["surface:web"]  # evidence
+        assert explore[2] == "structured"
+
+    def test_shipped_pack_has_triage_as_sole_bootstrap(self):
+        # The shipped pack must keep surface-triage as the ONLY always-first
+        # specialist, with engagement-explore dispatched on surface:web.
+        pack = Path(__file__).resolve().parents[2] / "specialists" / "multi-specialist"
+        manifest = json.loads((pack / "specialists.json").read_text(encoding="utf-8"))
+        always = [
+            k
+            for k, v in manifest.items()
+            if (v.get("trigger_spec") or {}).get("always")
+        ]
+        assert always == ["surface-triage"]
+        assert manifest["engagement-explore"]["trigger_spec"]["any"] == ["surface:web"]
+        assert not manifest["engagement-explore"]["trigger_spec"]["always"]

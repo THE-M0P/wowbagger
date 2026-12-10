@@ -126,6 +126,12 @@ SIGNAL_REGISTRY: dict[str, list[str]] = {
         "wildcard",
         "stale_endpoints",
         "incomplete_coverage",
+        # Surface-type classification recorded by the surface-triage specialist.
+        # `surface:web` is engagement-explore's dispatch trigger; the other two
+        # headline the classification for the coordinator's context.
+        "web",
+        "artifact",
+        "source",
     ],
 }
 

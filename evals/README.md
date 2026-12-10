@@ -73,7 +73,9 @@ engage orchestrate \
     --rounds-per-specialist 5 \
     --llm anthropic/claude-sonnet-5-5
 ```
-Runs engagement-explore → LLM coordinator picks next specialist → repeat until exhausted.
+Runs **surface-triage** first — it classifies the target (web / artifact / source) and
+records the dispatch signals — then the LLM coordinator picks each next specialist from
+those signals, repeating until exhausted.
 
 ### Black-box target (H1, CTF, lab)
 ```bash
@@ -156,6 +158,12 @@ templates/
 
 `specialists.json` drives `engage orchestrate` — the coordinator reads it to decide
 which specialist to run next.
+
+A rendered **specialist catalog** (every specialist's domain + trigger signals) is staged
+from it into each run at `/workspace/engagement/specialist-catalog.md`. `surface-triage`
+reads that catalog to map the observed surface onto the specialists that should handle it,
+and reports the mapping to the orchestrator. The catalog is rendered fresh on every stage,
+so a newly added specialist appears automatically — no profile edit required.
 
 ## Repo structure
 

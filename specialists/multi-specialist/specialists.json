@@ -1,4 +1,23 @@
 {
+  "surface-triage": {
+    "explorer": "profiles/surface-triage.md",
+    "auditor": "profiles/audit-triage.md",
+    "description": "Surface classification: identify the target type (web / artifact / source), record the dispatch signals, and report the specialist mapping to the orchestrator. Runs first as the bootstrap.",
+    "covers": [
+      "surface-type classification (web / artifact / source)",
+      "initial dispatch-signal recording",
+      "specialist-catalog mapping"
+    ],
+    "triggers": "always \u2014 run this first to classify the surface before dispatching any other specialist",
+    "trigger_spec": {
+      "any": [],
+      "all": [],
+      "none": [],
+      "always": true,
+      "depends_on": []
+    },
+    "image": "re"
+  },
   "engagement-explore": {
     "explorer": "profiles/engagement-explore.md",
     "auditor": "profiles/audit-verify.md",
@@ -10,12 +29,14 @@
       "business logic",
       "all attack classes \u2014 generalist first pass"
     ],
-    "triggers": "always \u2014 run this first to map the surface before dispatching specialists",
+    "triggers": "live web target \u2014 surface:web recorded by surface-triage",
     "trigger_spec": {
-      "any": [],
+      "any": [
+        "surface:web"
+      ],
       "all": [],
       "none": [],
-      "always": true,
+      "always": false,
       "depends_on": []
     },
     "image": "browser"
