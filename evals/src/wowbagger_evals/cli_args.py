@@ -507,4 +507,34 @@ examples:
         dest="as_json",
         help="machine-readable JSON output",
     )
+    pause_p = sub.add_parser(
+        "pause",
+        help=(
+            "request a clean stop of the newest engagement after its current "
+            "explore+audit round (no Ctrl-C, no leaked container)"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    pause_p.add_argument(
+        "--engagement",
+        type=Path,
+        default=None,
+        metavar="CHAIN_DIR",
+        help="engagement chain directory to pause (default: newest)",
+    )
+    resume_p = sub.add_parser(
+        "resume",
+        help=(
+            "clear the pause token and resume the newest engagement from its "
+            "last completed round"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    resume_p.add_argument(
+        "--engagement",
+        type=Path,
+        default=None,
+        metavar="CHAIN_DIR",
+        help="engagement chain directory to resume (default: newest)",
+    )
     return parser

@@ -23,9 +23,13 @@ from urllib.parse import urlparse
 from typing import Any
 
 from wowbagger_evals.common import EngageError
+from wowbagger_evals.common import PAUSE_STOP_RC as _PAUSE_STOP_RC
 from wowbagger_evals.common import default_engagement_dir as _default_engagement_dir
+from wowbagger_evals.common import is_paused as _is_paused
 from wowbagger_evals.common import notify as _notify
 from wowbagger_evals.common import now_iso
+from wowbagger_evals.common import pause_token_path as _pause_token_path
+from wowbagger_evals.common import save_resume_recipe as _save_resume_recipe
 from wowbagger_evals.config import RUNS_DIR as _RUNS_DIR
 from wowbagger_evals.config import SPECIALIST_PACK as _DEFAULT_SPECIALIST_PACK
 from wowbagger_evals.sandbox import _resolve_specialist_image
@@ -640,6 +644,18 @@ def run_orchestrate(args: argparse.Namespace) -> int:
         return 2
 
     engagement_dir.mkdir(parents=True, exist_ok=True)
+    # Persist the invocation recipe (sanitized argv) so `engage resume` can
+    # re-run this exact orchestration. Idempotent; best-effort.
+    try:
+        _save_resume_recipe(engagement_dir, list(sys.argv[1:]))
+    except OSError:
+        pass
+    # `--resume` clears any pause token so the chain picks back up.
+    if getattr(args, "resume", False):
+        _token = _pause_token_path(engagement_dir)
+        if _token.exists():
+            _token.unlink()
+            _log("cleared pause token — resuming")
     state = _load_chain_state(engagement_dir)
     # Parallel chains share one process and one state file; serialize saves so
     # two threads can't interleave writes or drop each other's keys.
@@ -685,6 +701,16 @@ def run_orchestrate(args: argparse.Namespace) -> int:
         specialists_run_this_invocation = 0
 
         while True:
+            # Clean pause between specialists: a PAUSE token stops the loop
+            # before the coordinator dispatches the next specialist.
+            if _is_paused(engagement_dir):
+                msg = (
+                    f"pause requested — stopped between specialists  "
+                    f"dir={engagement_dir.name}  resume with `engage resume`"
+                )
+                _log(msg)
+                _notify("Engage — paused", msg, notify)
+                return 0
             available = [s for s in manifest if s not in state["exhausted"]]
             if not available:
                 msg = f"all specialists exhausted — engagement complete  dir={engagement_dir.name}"
@@ -792,15 +818,20 @@ def run_orchestrate(args: argparse.Namespace) -> int:
             for t in threads.values():
                 t.join()
 
-            failed = [sp for sp in batch if results.get(sp, 1) != 0]
+            paused = [sp for sp in batch if results.get(sp) == _PAUSE_STOP_RC]
+            failed = [
+                sp for sp in batch if results.get(sp, 1) not in (0, _PAUSE_STOP_RC)
+            ]
             with _CHAIN_STATE_LOCK:
                 for sp in batch:
-                    if sp not in failed:
+                    if sp not in failed and sp not in paused:
                         state["exhausted"].append(sp)
                         state["rounds_by_specialist"][sp] = (
                             _next_run_number(engagement_dir) - 1
                         )
-                state["current"] = failed if failed else None
+                # Paused specialists are interrupted — not exhausted (so
+                # --resume re-offers them) and not failed (so no abort).
+                state["current"] = (failed + paused) if (failed or paused) else None
                 _save_chain_state(engagement_dir, state)
 
             if failed:
@@ -812,6 +843,14 @@ def run_orchestrate(args: argparse.Namespace) -> int:
                 _log(f"specialist chain(s) failed — {detail} — aborting")
                 _notify("Engage — orchestration aborted", detail, notify)
                 return 1
+            if paused:
+                msg = (
+                    f"pause requested — {', '.join(paused)} stopped mid-chain  "
+                    f"resume with `engage resume`"
+                )
+                _log(msg)
+                _notify("Engage — paused", msg, notify)
+                return 0
             _log(
                 f"{' + '.join(batch)} exhausted — "
                 f"{len(available) - len(batch)} remaining"

@@ -31,6 +31,7 @@ See ~/ai-lab/docs/runbooks/engage-pipeline-plan.md for the design.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -51,12 +52,18 @@ from wowbagger_evals.cli_args import build_parser
 
 from wowbagger_evals.common import EngageError
 from wowbagger_evals.common import (
+    PAUSE_STOP_RC as _PAUSE_STOP_RC,
     PhaseTimer,
     count_llm_turns as _count_llm_turns,
     default_engagement_dir as _default_engagement_dir,
     docker_image_exists as _docker_image_exists,
+    is_paused as _is_paused,
+    load_resume_recipe as _load_resume_recipe,
     notify as _notify,
     now_iso,
+    pause_token_path as _pause_token_path,
+    resolve_engagement_dir as _resolve_engagement_dir,
+    save_resume_recipe as _save_resume_recipe,
     write_manifest as _write_manifest,  # noqa: F401
 )
 from wowbagger_evals.config import RUNS_DIR as _RUNS_DIR
@@ -624,6 +631,10 @@ def run_chain(args: argparse.Namespace) -> int:
         return 2
 
     engagement_dir.mkdir(parents=True, exist_ok=True)
+    # Persist the invocation recipe (sanitized argv) so `engage resume` can
+    # re-run this exact chain later. Idempotent; best-effort.
+    with contextlib.suppress(OSError):
+        _save_resume_recipe(engagement_dir, list(sys.argv[1:]))
 
     # Persistent sandbox: one long-lived container for the whole chain — each
     # run adopts the previous run's container instead of paying a fresh create
@@ -709,6 +720,16 @@ def run_chain(args: argparse.Namespace) -> int:
 
     prewarm_thread: threading.Thread | None = None
     for round_num in range(completed_rounds + 1, max_rounds + 1):
+        # Clean pause: a PAUSE token (engage pause) stops the chain at this
+        # boundary — the current round has already completed, so nothing is
+        # half-done and no container is orphaned. Return a distinct rc so
+        # orchestrate treats it as interrupted, not exhausted/failed.
+        if _is_paused(engagement_dir):
+            _log(
+                "pause requested — stopping after the current round; "
+                "resume with `engage resume`"
+            )
+            return _PAUSE_STOP_RC
         # The model route was already proven by an earlier run of this chain —
         # don't pay another LLM round trip just to re-verify it.
         common_kwargs["skip_model_preflight"] = (
@@ -1617,6 +1638,63 @@ def run_build(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_pause(args: argparse.Namespace) -> int:
+    """``engage pause`` — request a clean stop of the newest (or named) chain.
+
+    Drops a PAUSE token in the engagement dir; the running chain checks it at
+    its next loop boundary (after the current explore+audit round) and stops
+    cleanly — no Ctrl-C, no half-done round, no orphaned container.
+    """
+    engagement_dir = _resolve_engagement_dir(args.engagement, _RUNS_DIR)
+    if engagement_dir is None:
+        print(f"engage: no engagement found under {_RUNS_DIR}", file=sys.stderr)
+        return 2
+    if not engagement_dir.is_dir():
+        print(
+            f"engage: engagement directory not found: {engagement_dir}",
+            file=sys.stderr,
+        )
+        return 2
+    _pause_token_path(engagement_dir).write_text(now_iso() + "\n", encoding="utf-8")
+    print(f"engage: pause requested for {engagement_dir}")
+    print(
+        "engage: the running chain stops after its current explore+audit round; "
+        "resume later with `engage resume`"
+    )
+    return 0
+
+
+def run_resume(args: argparse.Namespace) -> int:
+    """``engage resume`` — clear the pause token and re-run the saved invocation.
+
+    Re-invokes ``main`` with the sanitized recipe argv plus ``--resume`` (and a
+    pinned ``--engagement`` so the newest-chain pick can't drift). Falls back to
+    telling the user to re-run the original command if no recipe was saved.
+    """
+    engagement_dir = _resolve_engagement_dir(args.engagement, _RUNS_DIR)
+    if engagement_dir is None:
+        print(f"engage: no engagement found under {_RUNS_DIR}", file=sys.stderr)
+        return 2
+    token = _pause_token_path(engagement_dir)
+    if token.exists():
+        token.unlink()
+    recipe = _load_resume_recipe(engagement_dir)
+    if not recipe:
+        print(
+            f"engage: no resume recipe in {engagement_dir} — re-run the original "
+            "command with --resume",
+            file=sys.stderr,
+        )
+        return 2
+    cmd = list(recipe)
+    if "--engagement" not in cmd:
+        cmd += ["--engagement", str(engagement_dir)]
+    if "--resume" not in cmd:
+        cmd += ["--resume"]
+    print(f"engage: resuming {engagement_dir}")
+    return main(cmd)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -1629,9 +1707,15 @@ def main(argv: list[str] | None = None) -> int:
         if not args.instructions:
             parser.error("--instructions is required")
         try:
-            if getattr(args, "specialist", None):
-                return _run_with_specialist(args)
-            return run_chain(args)
+            rc = (
+                _run_with_specialist(args)
+                if getattr(args, "specialist", None)
+                else run_chain(args)
+            )
+            if rc == _PAUSE_STOP_RC:
+                print("engage: paused — resume with `engage resume`")
+                return 0
+            return rc
         except EngageError as exc:
             print(f"engage: {exc}", file=sys.stderr)
             return 2
@@ -1672,6 +1756,12 @@ def main(argv: list[str] | None = None) -> int:
         except EngageError as exc:
             print(f"engage: {exc}", file=sys.stderr)
             return 2
+
+    if args.command == "pause":
+        return run_pause(args)
+
+    if args.command == "resume":
+        return run_resume(args)
 
     parser.error(f"unknown command: {args.command}")
     return 1

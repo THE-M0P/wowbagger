@@ -109,6 +109,21 @@ engage watch ~/wowbagger-runs/engagements/example/chain-001
 Textual TUI: status panel (turn, context pressure, findings) + scrollable full-history activity log.
 Keybindings: `q` quit · `f`/`G` follow tail · trackpad or ↑↓/Page Up/Down to scroll back.
 
+### Pause / resume a long run
+```bash
+engage pause     # stop the newest engagement after its current explore+audit round
+engage resume    # clear the pause and pick it back up from the last completed round
+```
+A clean alternative to Ctrl-C (which hard-kills mid-round and can orphan the
+sandbox container). `pause` drops a `PAUSE` token in the engagement dir; the chain
+checks it at a loop boundary — after the current round, or between specialists under
+`orchestrate` — and stops without leaving anything half-done. `resume` clears the
+token and re-runs the saved invocation recipe (the CLI argv, secrets stripped) with
+`--resume`, restoring the round count and dry-run streak. Both auto-pick the newest
+engagement; pass `--engagement <chain-dir>` to target a specific one (e.g. when two
+are running). A specialist mid-dry-run resumes with its streak intact, so a
+"go until dry" run still terminates correctly after a pause.
+
 ## Configuration
 
 All paths can be set in `~/.config/wowbagger-evals/config.toml` (see `config.example.toml`)

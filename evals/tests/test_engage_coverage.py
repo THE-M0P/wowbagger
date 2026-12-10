@@ -1127,8 +1127,8 @@ def test_main_run_validation(
         == 0
     )
     assert seen["engagement"] is None
-    # happy path dispatches to run_chain
-    monkeypatch.setattr(engage, "run_chain", lambda a: 3)
+    # happy path dispatches to run_chain and propagates its rc
+    monkeypatch.setattr(engage, "run_chain", lambda a: 7)
     assert (
         engage.main(
             [
@@ -1141,7 +1141,24 @@ def test_main_run_validation(
                 eng,
             ]
         )
-        == 3
+        == 7
+    )
+
+    # run_chain returning PAUSE_STOP_RC surfaces as a clean pause (rc 0)
+    monkeypatch.setattr(engage, "run_chain", lambda a: engage._PAUSE_STOP_RC)
+    assert (
+        engage.main(
+            [
+                "run",
+                "--target",
+                "http://x",
+                "--instructions",
+                str(tmp_path / "i.md"),
+                "--engagement",
+                eng,
+            ]
+        )
+        == 0
     )
 
     # run_chain raising EngageError → 2 + message
