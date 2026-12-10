@@ -115,7 +115,12 @@ Verify what downstream specialists depend on:
 
 - `/workspace/artifact/decompile-manifest.json` exists and parses as JSON.
 - Every `done` item has a non-empty file at its recorded `output` path (spot-check all of
-  them with `test -s` if the count is small, a sample if large).
+  them with `test -s` if the count is small, a sample if large). The same bar applies to
+  `partial`: its `output` must be a non-empty file that exists — a `partial` with an
+  empty `output` is invalid bookkeeping (weak evidence belongs in a persisted file, or
+  the item is `failed`/`unresolved`).
+- Every item carries a human-readable `name`, and no two items share the same `output`
+  path (duplicates = double-counting or per-round appends without dedup).
 - The tree lives at `/workspace/artifact/decompiled/` — the canonical path profiles and
   downstream specialists reference.
 - Statuses are consistent: no `pending` items hidden behind a "complete" claim, and the
@@ -163,7 +168,14 @@ gap list.
 On the chain's first write, also resolve the report's title and header: replace
 `<chain-name>` with the engagement directory name, fill in the `Mode` / `Target` /
 `Artifact` lines, and delete header lines that do not apply (Program / H1 Program on
-non-bounty chains) — a finished report contains no placeholders.
+non-bounty chains) — a finished report contains no placeholders. The `Artifact` line's
+sha256 must be of the exact file named on that line: re-run `sha256sum` on it before
+writing and diff against the value you are about to write — a mismatch blocks the write
+(never reuse a hash from an extracted payload).
+
+Before `finish_scan`, every `[verified:` entry in the report must also appear under
+`## Confirmed Findings` (or that section must state why it is empty) — "(none yet)"
+alongside verified findings elsewhere is a failed audit pass.
 
 Append your round's row to `## Session History` with numeric columns kept numeric:
 `| <run#> | <date> | <exp turns> | <aud turns> | <new confirmed> | <new anomalies> | <notes> |`

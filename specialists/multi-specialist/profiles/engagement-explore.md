@@ -260,7 +260,9 @@ Signal vocabulary (namespaced `category:name`; record ONLY what you have evidenc
 - `surface:*` — large, unclear, wildcard, stale_endpoints, incomplete_coverage
 
 It is an **append-only event log**. If `surface.json` already exists, keep its events and
-add yours — never drop existing ones. Write the complete file (all events) in one shot:
+add yours — never drop existing ones. If you record an `artifact_sha256` field, it must
+be the sha256 of the staged artifact file itself (the `--artifact` input) — never of
+extracted content. Write the complete file (all events) in one shot:
 
 ```bash
 cat > /workspace/engagement/surface.json <<'EOF'

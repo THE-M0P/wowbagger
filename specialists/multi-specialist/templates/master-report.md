@@ -7,6 +7,10 @@
      report contains no placeholders. Fields that do not apply to this engagement are
      deleted, not left as placeholders (Program / H1 Program on non-bounty chains;
      Artifact on URL-only runs).
+     The Artifact line's sha256 must be of the exact file named on that line: run
+     sha256sum on it immediately before writing and copy the output verbatim — never
+     reuse a hash computed for a different file (classic failure: hashing an extracted
+     payload inside the archive and writing it under the archive's name).
      Never rename or remove the ## Session History section: engage appends dry-round
      rows to its table. -->
 
@@ -23,7 +27,10 @@ Chain started: YYYY-MM-DD
 ## Confirmed Findings
 
 <!-- Items promoted from [pending-audit] by the auditor.
-     Every field is required before submission to H1. -->
+     Every field is required before submission to H1.
+     This section is the canonical list of verified findings: audit/dispositions
+     sections may supplement but must not contradict it — "(none yet)" alongside
+     verified findings elsewhere in the report is a failed audit pass. -->
 
 (none yet)
 

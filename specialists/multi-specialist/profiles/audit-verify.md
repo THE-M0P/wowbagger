@@ -95,6 +95,12 @@ Rules:
   the engagement directory name, fill in every `<...>` header placeholder, and delete
   lines that do not apply (e.g. `Program` / `H1 Program` on non-bounty chains) — a
   finished report contains no placeholders.
+- The `Artifact:` header line's sha256 must be of the exact file named on that line:
+  re-run `sha256sum` on it before writing and diff against the value you are about to
+  write; a mismatch blocks the write (never reuse a hash from an extracted payload).
+- Before `finish_scan`, every `[verified:` entry in the report must also appear under
+  `## Confirmed Findings` (or that section must state why it is empty) — "(none yet)"
+  alongside verified findings elsewhere is a failed audit pass.
 - Keep the `## Session History` numeric columns (Exp turns, Aud turns, New confirmed,
   New anomalies) as plain numbers — `—` when unknown; qualifiers and the verdict go in
   Notes, never inside a numeric column.

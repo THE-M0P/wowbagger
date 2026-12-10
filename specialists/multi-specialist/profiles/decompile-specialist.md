@@ -57,7 +57,10 @@ NOT restart or redo `done` items.
 ```bash
 ARTIFACT=$(find /workspace/artifact -maxdepth 1 -type f | head -1)
 file "$ARTIFACT"
-sha256sum "$ARTIFACT"   # record this in the manifest — the auditor re-hashes it
+sha256sum "$ARTIFACT"   # record this in the manifest — the auditor re-hashes it.
+                        # The hash is of the staged artifact file itself, never of
+                        # extracted content (an extracted payload's hash under the
+                        # archive's name is a mislabeled-integrity bug).
 ```
 
 Classify by content, not extension:
@@ -80,7 +83,7 @@ The manifest is your single source of truth for completion. Schema:
   "artifact_sha256": "<hash>",
   "kind": "apk | firmware | binary",
   "items": [
-    {"path": "classes.dex", "kind": "dex | elf | so | kernel | fs",
+    {"name": "classes.dex (DEX container)", "path": "classes.dex", "kind": "dex | elf | so | kernel | fs",
      "arch": "<machine from file / readelf -h — e.g. arm64, x86-64, mips>",
      "status": "pending | done | partial | failed | unresolved",
      "output": "/workspace/artifact/decompiled/<...>", "notes": ""}
@@ -102,10 +105,14 @@ The manifest is your single source of truth for completion. Schema:
 - `unresolved` — genuinely unrecoverable (corrupt, encrypted, no known recovery path);
   `notes` states the reason.
 
-**`output` paths must exist.** For `partial` items, `output` points at a file that
-exists right now — a strings dump (`_work/strings/<lib>.txt`), a smali tree, a partial
-`.c`. Never record a path you plan to generate later; if no file exists, leave
-`output` empty and say where the weak evidence lives in `notes`.
+**Every item needs a name and an existing `output`.** Each manifest item carries a
+human-readable `name` (e.g. `flash_logical.bin (CRC-stripped logical view)`) and a
+non-empty `output` pointing at a file that exists right now — a strings dump
+(`_work/strings/<lib>.txt`), a smali tree, a partial `.c`. Never record a path you plan
+to generate later. One item per distinct `output`: duplicates (per-round appends
+without dedup) are bookkeeping errors. An item whose work produced no persisted file is
+NOT `partial`: it is `failed` or `unresolved` with the reason in `notes`, or it does not
+belong in the manifest at all.
 
 **Verify before marking `done`** — this is exactly what the auditor re-runs: tool exit
 code 0; output exists and is non-empty; `head -40 <output>` shows real code, not an error
