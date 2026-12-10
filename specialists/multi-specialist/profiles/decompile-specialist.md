@@ -38,6 +38,13 @@ run-additions.md, and surface.json signals (`binary:decompiled` /
 **Feeds:** downstream specialists (static analysis, binary RE) consume the decompiled
 tree; the orchestrator and audit-decompile read your progress signals and manifest.
 
+**Tree location is a contract.** Downstream specialists and audit-decompile's Check 4 look
+for the decompiled source tree at `/workspace/artifact/decompiled/`. If the artifact
+already ships a decompilation (a prior Ghidra/jadx export inside the archive), **copy or
+symlink it into `/workspace/artifact/decompiled/`** — do not leave it at its original path
+and only point the manifest there. Auxiliary dumps (strings, smali) may live under
+`_work/`; the decompiled source tree itself belongs at `decompiled/`.
+
 ## Session Orientation
 
 **Before starting**, read `/workspace/engagement/master-report.md`. Know what is already
@@ -91,6 +98,11 @@ The manifest is your single source of truth for completion. Schema:
 }
 ```
 
+**`artifact` / `artifact_sha256` are the staged input** — exactly the file Phase 0's
+`find` returns (the `.apk` / `.tar.gz` / blob as staged), never a file extracted out of
+it. An extracted analysis target (e.g. a `flash.bin` pulled from the archive) is
+referenced through items/`notes`, not the `artifact` field.
+
 **Status semantics — `done` is earned, never assumed:**
 
 - `pending` — not attempted yet.
@@ -110,7 +122,11 @@ human-readable `name` (e.g. `flash_logical.bin (CRC-stripped logical view)`) and
 non-empty `output` pointing at a file that exists right now — a strings dump
 (`_work/strings/<lib>.txt`), a smali tree, a partial `.c`. Never record a path you plan
 to generate later. One item per distinct `output`: duplicates (per-round appends
-without dedup) are bookkeeping errors. An item whose work produced no persisted file is
+without dedup) are bookkeeping errors. When several inventory views feed a single output
+(e.g. multiple logical views of one image decompiled by one Ghidra run), record **one**
+item for that output and list the views in `notes` — never list the same `output` path
+under multiple items. Item count must equal distinct-output count; the auditor recounts
+both. An item whose work produced no persisted file is
 NOT `partial`: it is `failed` or `unresolved` with the reason in `notes`, or it does not
 belong in the manifest at all.
 
